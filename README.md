@@ -189,9 +189,11 @@ python Pipeline/03_Data_cleaning.py
 python Pipeline/04_PySpark_to_PostgreSQL.py
 ```
 
-These scripts perform data quality checks, cleaning, transformation, and loading into PostgreSQL.
+The quality script reports source issues. Cleaning standardizes categories, parses calendar dates, and removes invalid or nonpositive ledger amounts and duplicate transaction IDs. PySpark validates the cleaned rows, resolves duplicate IDs deterministically, derives time and signed-amount fields, and streams rows to PostgreSQL in batches. The loader preserves existing transaction IDs and skips archived IDs when the application archive table is present. It never truncates the ledger.
 
-The ETL workflow can also be orchestrated through the Apache Airflow DAG.
+The `financeiq_etl_pipeline` DAG runs those three steps in order when manually triggered. Browser statement imports follow a separate path through the authenticated bulk API and refresh the user's dashboard. Set `FINANCEIQ_RAW_CSV` and `FINANCEIQ_PROCESSED_CSV` to separate file paths when testing ETL. Use a disposable database, and point the loader at it through `DB_HOST`, `DB_PORT` and `DB_NAME`. Run PySpark inside the Airflow image, or install PySpark and configure Java before running the script locally.
+
+For browser imports, choose the statement's date order if numeric dates are ambiguous. Review the mapped dates before confirming the upload.
 
 ### Step 5: Train the Machine Learning Model
 
@@ -201,17 +203,20 @@ Run:
 python Analytics/ML/expense_prediction.py
 ```
 
-The script trains a Random Forest regression model using time-based transaction features and saves the trained model as:
+The script trains a Random Forest on consecutive monthly histories, evaluates MAE and RMSE against a previous-month baseline using a chronological holdout, and saves the model as:
 
 ```text
 Analytics/ML/expense_prediction_model.pkl
 ```
+
+The forecast targets the next calendar month. The API uses the latest recorded expense total as a baseline when recent history does not extend through the current month, the model lacks enough consecutive history, or a usable model is unavailable. The card identifies the history month and labels current-month data as month to date. Unusual-expense flags identify amount patterns for review.
 
 ### Step 6: Launch the FastAPI Backend
 
 Run from the project root:
 
 ```bash
+python -m pip install -r Backend/requirements.txt
 python -m uvicorn Backend.app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
@@ -251,9 +256,21 @@ Backend/app/init_db.py
 
 These accounts are intended for development only. Configure secure credentials before deploying the application publicly. Never reuse development passwords in production.
 
+The public user demo allows viewing and CSV previews. Sign in with verified credentials to write transactions or goals. Administrators must sign in again if their session predates credential-bound administrator sessions.
+
+The development frontend, PostgreSQL port, and Airflow UI bind to local loopback. Re-run `docker compose up -d` from `Airflow/` after changing the Compose configuration so running containers use the new bindings.
+
+Copilot uses the local analytics engine by default. If an OpenAI key is configured, users can opt in for a single message. That request may send their message, financial summaries, selected expense details, and savings goals to OpenAI.
+
 ## Automated Test Suites
 
-FinanceIQ includes the following test scripts in the `Backend/` directory.
+From the project root, run `python -m unittest Backend.test_dashboard_recovery -v`. Set `FINANCEIQ_TEST_PG_BIN` to the PostgreSQL binary directory to include the integration test. It starts a disposable cluster and verifies readiness, transaction imports and ownership, goals, and Copilot date filters. Set `FINANCEIQ_TEST_STATEMENT` to the optional 72-row demo statement to exercise that exact file.
+
+From `Frontend/`, run `npm test` and `npm run build`. The optional statement environment variable also enables the exact-file parser check.
+
+Run `python -m unittest Pipeline.test_data_cleaning -v` to verify cleaning rules against a disposable CSV fixture.
+
+Additional development smoke scripts live in `Backend/`.
 
 ### 1. Multilingual Language Evaluation
 
@@ -306,9 +323,6 @@ DB_PORT=5433
 DB_NAME=financeiq
 DB_USER=your_user
 DB_PASSWORD=your_password
-
-# ETL Configuration
-RELOAD_TRUNCATE=false
 
 # JWT Authentication
 FINANCEIQ_SECRET_KEY=replace_with_a_random_secret

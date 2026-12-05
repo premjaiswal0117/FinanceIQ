@@ -14,6 +14,7 @@ import {
   ChevronDown
 } from 'lucide-react';
 import { getAiStatus, sendAiChatMessage, getSummary } from '../../api/financeApi';
+import { OpenAiConsent } from './OpenAiConsent';
 import { formatCurrency } from '../../utils/formatters';
 
 const SUGGESTED_CHIPS = [
@@ -230,6 +231,7 @@ export function FloatingAIAssistant({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
   const [aiStatus, setAiStatus] = useState(null);
+  const [openAiOptIn, setOpenAiOptIn] = useState(false);
   const [statusLoading, setStatusLoading] = useState(true);
   const [copiedId, setCopiedId] = useState(null);
   const [liveSummary, setLiveSummary] = useState(summary);
@@ -372,9 +374,14 @@ export function FloatingAIAssistant({
 
     setMessages(newMessages);
     setIsLoading(true);
+    setOpenAiOptIn(false);
 
     try {
-      const response = await sendAiChatMessage(query);
+      const previousReply = messages.findLast((item) => item.sender === 'assistant' && !item.isError);
+      const response = await sendAiChatMessage(query, {
+        comparisonMonths: previousReply?.comparisonMonths,
+        openAiOptIn: openAiOptIn && aiStatus?.openai_available === true
+      });
       const assistantMsgId = `assistant-${Date.now()}`;
 
       setMessages((prev) => [
@@ -387,6 +394,7 @@ export function FloatingAIAssistant({
           configured: response.configured,
           model: response.model,
           dataPoints: response.data_points,
+          comparisonMonths: response.comparison_months,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         }
       ]);
@@ -432,6 +440,7 @@ export function FloatingAIAssistant({
 
   const handleResetChat = (e) => {
     e.stopPropagation();
+    setOpenAiOptIn(false);
     setMessages([
       {
         id: `welcome-${Date.now()}`,
@@ -856,6 +865,9 @@ export function FloatingAIAssistant({
             flexShrink: 0
           }}
         >
+          {aiStatus?.openai_available === true && (
+            <OpenAiConsent checked={openAiOptIn} onChange={setOpenAiOptIn} disabled={isLoading} />
+          )}
           <div
             style={{
               display: 'flex',
@@ -882,7 +894,7 @@ export function FloatingAIAssistant({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Ask in English, Hinglish, Hindi, Marathi..."
+              placeholder="Ask a question..."
               disabled={isLoading}
               aria-label="Message input for FinanceIQ AI Assistant"
               style={{

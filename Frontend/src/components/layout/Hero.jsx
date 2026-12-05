@@ -2,7 +2,7 @@ import React from 'react';
 import { Sparkles, TrendingUp, TrendingDown } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
-export function Hero({ summary, lastUpdated }) {
+export function Hero({ summary, lastUpdated, loading }) {
   const { user } = useAuth();
 
   const income = summary?.income !== undefined ? summary.income : (summary?.total_income || 0);
@@ -110,7 +110,7 @@ export function Hero({ summary, lastUpdated }) {
                   color: 'var(--text-muted)',
                 }}
               >
-                Synced{' '}
+              Last complete refresh{' '}
                 {lastUpdated.toLocaleTimeString([], {
                   hour: '2-digit',
                   minute: '2-digit',
@@ -145,7 +145,8 @@ export function Hero({ summary, lastUpdated }) {
             )}
 
             <span>
-              {isSurplus ? 'Positive Balance' : 'Negative Balance'}
+              {!summary ? 'Balance unavailable' : balance === 0 ? 'Zero Balance' :
+                isSurplus ? 'Positive Balance' : 'Negative Balance'}
             </span>
           </div>
         </div>
@@ -174,7 +175,7 @@ export function Hero({ summary, lastUpdated }) {
           {summary ? (
             `Welcome back, ${firstName}! Here is your real-time cash flow overview, spending patterns, and predictive financial insights.`
           ) : (
-            'Loading your personal financial data...'
+            loading ? 'Loading your personal financial data…' : 'Selected-month summary is unavailable.'
           )}
         </p>
       </div>

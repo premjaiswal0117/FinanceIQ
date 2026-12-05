@@ -557,51 +557,22 @@ export function analyzeNeedsVsWants(
       action: 'Track your first transaction using the Add Transaction button.'
     });
   } else {
-    // 1. Overall Balance Analysis vs 50/30 Rule
-    if (wantsPercent > 40) {
-      insights.push({
-        type: 'warning',
-        title: 'High Discretionary Spending',
-        description: `Wants represent ${wantsPercent.toFixed(1)}% of your expenses (higher than the recommended 30% guideline).`,
-        action: wantsByCategory[0]
-          ? `Consider pausing non-essential purchases in ${wantsByCategory[0].category} to boost your monthly savings.`
-          : 'Trimming non-essential lifestyle purchases can immediately free up monthly cash flow.'
-      });
-    } else if (wantsPercent <= 30) {
-      insights.push({
-        type: 'success',
-        title: 'Disciplined Discretionary Spending',
-        description: `Wants are well-controlled at ${wantsPercent.toFixed(1)}% of total spending, staying within the recommended 30% guideline.`,
-        action: 'Great job maintaining financial discipline while covering your essentials!'
-      });
-    } else {
-      insights.push({
-        type: 'info',
-        title: 'Moderate Wants Allocation',
-        description: `Wants account for ${wantsPercent.toFixed(1)}% of expenses. You are close to the ideal 30% guideline.`,
-        action: 'Review minor subscriptions or dining out expenses to stay comfortably on budget.'
-      });
-    }
-
-    // 2. Needs Assessment
     if (needsPercent > 70) {
       insights.push({
         type: 'info',
-        title: 'High Fixed Obligations',
-        description: `Essential needs consume ${needsPercent.toFixed(1)}% of your expenses. Fixed obligations (like rent and utilities) dominate your cash flow.`,
+        title: 'Most spending goes to essentials',
+        description: `Expenses such as rent and utilities make up ${needsPercent.toFixed(1)}% of your spending.`,
         action: 'Audit utility bills, recurring phone plans, or groceries for potential cost-saving opportunities.'
       });
     }
 
-    // 3. Top Wants Driver
     if (wantsByCategory.length > 0 && wantsByCategory[0].total > 0) {
       const topWant = wantsByCategory[0];
       const topWantShare = totalWants > 0 ? ((topWant.total / totalWants) * 100).toFixed(0) : 0;
       insights.push({
         type: 'action',
-        title: `Top Discretionary Driver: ${topWant.category}`,
-        description: `${topWant.category} makes up ${topWantShare}% of all discretionary spending (${topWant.count} transactions).`,
-        action: `Implementing a 24-hour waiting rule for ${topWant.category} purchases can prevent impulse spending.`
+        title: `Biggest extras category: ${topWant.category}`,
+        description: `${topWant.category} makes up ${topWantShare}% of spending on extras.`
       });
     }
   }

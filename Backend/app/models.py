@@ -1,5 +1,6 @@
-from pydantic import BaseModel
-from typing import Optional, List
+from datetime import date
+from pydantic import BaseModel, Field, StringConstraints
+from typing import Annotated, Optional, List
 
 
 class UserSignup(BaseModel):
@@ -23,6 +24,7 @@ class UserResponse(BaseModel):
     email: str
     full_name: Optional[str] = None
     role: Optional[str] = "user"
+    is_demo: bool = False
     created_at: Optional[str] = None
 
 
@@ -52,19 +54,24 @@ class MonthSummaryResponse(BaseModel):
     transaction_count: int
 
 
+GoalName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)]
+GoalTarget = Annotated[float, Field(ge=0.01, le=9999999999.99, allow_inf_nan=False)]
+GoalSavings = Annotated[float, Field(ge=0, le=9999999999.99, allow_inf_nan=False)]
+
+
 class GoalCreate(BaseModel):
-    name: str
-    target_amount: float
-    current_saved: Optional[float] = 0.0
-    target_date: str  # YYYY-MM-DD
-    initial_monthly_target: Optional[float] = None
+    name: GoalName
+    target_amount: GoalTarget
+    current_saved: Optional[GoalSavings] = 0.0
+    target_date: date
+    initial_monthly_target: Optional[GoalTarget] = None
 
 
 class GoalUpdate(BaseModel):
-    name: Optional[str] = None
-    target_amount: Optional[float] = None
-    current_saved: Optional[float] = None
-    target_date: Optional[str] = None
+    name: Optional[GoalName] = None
+    target_amount: Optional[GoalTarget] = None
+    current_saved: Optional[GoalSavings] = None
+    target_date: Optional[date] = None
 
 
 class GoalResponse(BaseModel):
@@ -96,7 +103,7 @@ class BulkTransactionItem(BaseModel):
 
 
 class BulkTransactionRequest(BaseModel):
-    transactions: List[BulkTransactionItem]
+    transactions: List[dict]
 
 
 class BulkTransactionResponse(BaseModel):
@@ -107,10 +114,18 @@ class BulkTransactionResponse(BaseModel):
     errors: List[str] = []
 
 
+class ChatMonth(BaseModel):
+    year: int = Field(ge=1, le=9999)
+    month: int = Field(ge=1, le=12)
+
+
 class ChatMessageRequest(BaseModel):
-    message: str
-    month: Optional[int] = None
-    year: Optional[int] = None
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+    month: Optional[int] = Field(None, ge=1, le=12)
+    year: Optional[int] = Field(None, ge=1, le=9999)
+    date: Optional[date] = None
+    comparison_months: Optional[tuple[ChatMonth, ChatMonth]] = None
+    openai_opt_in: bool = Field(default=False, strict=True)
 
 
 class ChatResponse(BaseModel):
@@ -121,5 +136,6 @@ class ChatResponse(BaseModel):
     model: Optional[str] = None
     setup_required: Optional[str] = None
     data_points: Optional[dict] = None
+    comparison_months: Optional[tuple[ChatMonth, ChatMonth]] = None
 
 

@@ -11,18 +11,16 @@ import {
   DollarSign
 } from 'lucide-react';
 
-export function AddTransactionModal({ isOpen, onClose, onAddTransaction, currency }) {
-  if (!isOpen) return null;
-
-  const today = new Date().toISOString().split('T')[0];
-
-  const [type, setType] = useState('Expense'); // 'Expense' | 'Income'
-  const [date, setDate] = useState(today);
-  const [category, setCategory] = useState('Food');
-  const [amount, setAmount] = useState('');
-  const [paymentMode, setPaymentMode] = useState('UPI');
-  const [location, setLocation] = useState('');
-  const [notes, setNotes] = useState('');
+export function AddTransactionModal({ onClose, onAddTransaction, currency, transaction }) {
+  const today = new Date();
+  const localDate = new Date(today.getTime() - today.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const [type, setType] = useState(transaction?.transaction_type ?? 'Expense');
+  const [date, setDate] = useState(transaction?.date ?? localDate);
+  const [category, setCategory] = useState(transaction?.category ?? 'Food');
+  const [amount, setAmount] = useState(transaction?.amount ?? '');
+  const [paymentMode, setPaymentMode] = useState(transaction?.payment_mode ?? 'UPI');
+  const [location, setLocation] = useState(transaction?.location ?? '');
+  const [notes, setNotes] = useState(transaction?.notes ?? '');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState(null);
 
@@ -35,11 +33,12 @@ export function AddTransactionModal({ isOpen, onClose, onAddTransaction, currenc
     'Salary', 'Investment', 'Freelance', 'Bonus', 'Gift', 'Other'
   ];
 
-  const availableCategories = type === 'Expense' ? expenseCategories : incomeCategories;
+  const availableCategories = [...new Set([...(type === 'Expense' ? expenseCategories : incomeCategories), category])];
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!amount || parseFloat(amount) <= 0) {
+    if (isSubmitting) return;
+    if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) {
       setError('Please provide a positive transaction amount.');
       return;
     }
@@ -52,7 +51,7 @@ export function AddTransactionModal({ isOpen, onClose, onAddTransaction, currenc
         date,
         transaction_type: type,
         category,
-        amount: parseFloat(amount),
+        amount: Number(amount),
         payment_mode: paymentMode,
         location: location.trim() || 'Online',
         notes: notes.trim()
@@ -81,13 +80,21 @@ export function AddTransactionModal({ isOpen, onClose, onAddTransaction, currenc
         justifyContent: 'center',
         padding: '1.5rem'
       }}
-      onClick={onClose}
+      onClick={isSubmitting ? undefined : onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="transaction-form-title"
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && !isSubmitting) onClose();
+        }}
         className="glass-card animate-fade-in"
         style={{
           width: '100%',
           maxWidth: '500px',
+          maxHeight: '90vh',
+          overflowY: 'auto',
           padding: '2rem',
           backgroundColor: 'rgba(15, 23, 42, 0.96)',
           border: '1px solid rgba(255, 255, 255, 0.15)',
@@ -117,16 +124,16 @@ export function AddTransactionModal({ isOpen, onClose, onAddTransaction, currenc
               <PlusCircle size={20} />
             </div>
             <div>
-              <h3 style={{ fontSize: '1.15rem', fontWeight: 700, color: '#ffffff', margin: 0 }}>
-                Record Personal Transaction
+              <h3 id="transaction-form-title" style={{ fontSize: '1.15rem', fontWeight: 700, color: '#ffffff', margin: 0 }}>
+                {transaction ? 'Edit transaction' : 'Record personal transaction'}
               </h3>
               <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: 0 }}>
-                Persists directly to your authenticated PostgreSQL ledger
+                {transaction ? 'Update the details for this transaction.' : 'Add income or an expense to your ledger.'}
               </p>
             </div>
           </div>
 
-          <button onClick={onClose} className="icon-btn" style={{ width: '28px', height: '28px', borderRadius: '50%' }}>
+          <button aria-label="Close transaction form" disabled={isSubmitting} onClick={onClose} className="icon-btn" style={{ width: '28px', height: '28px', borderRadius: '50%' }}>
             <X size={15} />
           </button>
         </div>
@@ -220,6 +227,7 @@ export function AddTransactionModal({ isOpen, onClose, onAddTransaction, currenc
               </label>
               <input
                 type="number"
+                autoFocus
                 step="0.01"
                 min="0.01"
                 required
@@ -311,6 +319,9 @@ export function AddTransactionModal({ isOpen, onClose, onAddTransaction, currenc
                 <option value="Card" style={{ backgroundColor: '#0f172a' }}>Credit/Debit Card</option>
                 <option value="Bank Transfer" style={{ backgroundColor: '#0f172a' }}>Bank Transfer</option>
                 <option value="Cash" style={{ backgroundColor: '#0f172a' }}>Cash</option>
+                {!['UPI', 'Card', 'Bank Transfer', 'Cash'].includes(paymentMode) && (
+                  <option value={paymentMode}>{paymentMode}</option>
+                )}
               </select>
             </div>
           </div>
@@ -364,7 +375,7 @@ export function AddTransactionModal({ isOpen, onClose, onAddTransaction, currenc
 
           {/* Actions */}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '0.5rem' }}>
-            <button type="button" onClick={onClose} className="btn-secondary">
+            <button type="button" disabled={isSubmitting} onClick={onClose} className="btn-secondary">
               Cancel
             </button>
             <button
@@ -376,7 +387,7 @@ export function AddTransactionModal({ isOpen, onClose, onAddTransaction, currenc
                 boxShadow: type === 'Expense' ? '0 4px 14px rgba(225, 29, 72, 0.4)' : '0 4px 14px rgba(5, 150, 105, 0.4)'
               }}
             >
-              {isSubmitting ? 'Saving Transaction...' : `Record ${type}`}
+              {isSubmitting ? 'Saving…' : transaction ? 'Save changes' : `Record ${type}`}
             </button>
           </div>
         </form>

@@ -1,164 +1,130 @@
-import React from 'react';
-import { Calendar, ChevronLeft, ChevronRight, Clock } from 'lucide-react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { Calendar, Check, ChevronDown, ChevronLeft, ChevronRight, Clock } from 'lucide-react';
+import { MONTH_NAMES } from '../../utils/formatters';
 
-export function MonthSelector({
-  selectedYear,
-  selectedMonth,
-  onSelectMonth,
-  availableMonths = []
-}) {
-  const monthNames = [
-    'January', 'February', 'March', 'April', 'May', 'June',
-    'July', 'August', 'September', 'October', 'November', 'December'
-  ];
+const monthLabel = new Intl.DateTimeFormat('en', { month: 'long', timeZone: 'UTC' });
 
-  const currentCalendarDate = new Date();
-  const currentCalendarYear = currentCalendarDate.getFullYear();
-  const currentCalendarMonth = currentCalendarDate.getMonth() + 1;
+export function MonthSelector({ selectedYear, selectedMonth, onSelectMonth, availableMonths = [], disabled = false }) {
+  const today = new Date();
+  const currentYear = today.getFullYear();
+  const currentMonth = today.getMonth() + 1;
+  const year = Number(selectedYear) || currentYear;
+  const month = Number(selectedMonth) || currentMonth;
+  const [open, setOpen] = useState(false);
+  const [displayYear, setDisplayYear] = useState(year);
+  const root = useRef(null);
+  const trigger = useRef(null);
+  const panel = useRef(null);
+  const panelId = useId();
 
-  // Ensure the currently selected month is included in the dropdown options
-  const displayMonths = React.useMemo(() => {
-    if (!selectedYear || !selectedMonth) return availableMonths;
-    const exists = availableMonths.some(
-      (m) => Number(m.year) === Number(selectedYear) && Number(m.month) === Number(selectedMonth)
-    );
-    if (!exists) {
-      return [
-        {
-          year: selectedYear,
-          month: selectedMonth,
-          label: `${monthNames[selectedMonth - 1]} ${selectedYear}`,
-          count: 0
-        },
-        ...availableMonths
-      ];
-    }
-    return availableMonths;
-  }, [availableMonths, selectedYear, selectedMonth, monthNames]);
+  const records = availableMonths.map((item) => ({ ...item, year: Number(item.year), month: Number(item.month) }));
+  const record = records.find((item) => item.year === year && item.month === month);
+  const recorded = [...records];
+  if (!record) recorded.push({ year, month, count: 0 });
+  recorded.sort((a, b) => b.year - a.year || b.month - a.month);
+  const index = recorded.findIndex((item) => item.year === year && item.month === month);
+  const years = [...new Set(recorded.map((item) => item.year).concat(currentYear))].sort((a, b) => a - b);
+  const yearIndex = years.indexOf(displayYear);
 
-  // Find index of currently selected month in displayMonths
-  const currentIndex = displayMonths.findIndex(
-    (m) => Number(m.year) === Number(selectedYear) && Number(m.month) === Number(selectedMonth)
-  );
+  useEffect(() => {
+    if (!open || disabled) return;
+    panel.current?.focus();
+    const dismiss = (event) => {
+      if (!root.current?.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, [open, disabled]);
 
-  const canGoPrevious = currentIndex >= 0 && currentIndex < displayMonths.length - 1;
-  const canGoNext = currentIndex > 0;
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
 
-  const handlePrevious = () => {
-    if (canGoPrevious) {
-      const prev = displayMonths[currentIndex + 1];
-      onSelectMonth(prev.year, prev.month);
-    }
+  const closePicker = () => {
+    setOpen(false);
+    trigger.current?.focus();
   };
 
-  const handleNext = () => {
-    if (canGoNext) {
-      const next = displayMonths[currentIndex - 1];
-      onSelectMonth(next.year, next.month);
-    }
+  const select = (item) => {
+    closePicker();
+    onSelectMonth(item.year, item.month);
   };
 
-  const isCurrentMonth =
-    Number(selectedYear) === currentCalendarYear && Number(selectedMonth) === currentCalendarMonth;
+  const currentMatch = year === currentYear && month === currentMonth;
 
   return (
-    <div
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: '0.65rem',
-        backgroundColor: 'rgba(255, 255, 255, 0.04)',
-        border: '1px solid var(--border-subtle)',
-        borderRadius: 'var(--radius-full)',
-        padding: '4px 10px',
-        flexWrap: 'wrap'
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', paddingLeft: '4px' }}>
-        <Calendar size={15} color="#818cf8" />
-        <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#f8fafc' }}>
-          Month:
+    <div ref={root} className="period-picker" onBlur={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+    }} onKeyDown={(event) => {
+      if (open && event.key === 'Escape') {
+        event.preventDefault();
+        closePicker();
+      }
+    }}>
+      <button type="button" ref={trigger} className="period-trigger" disabled={disabled}
+        aria-expanded={open && !disabled} aria-controls={open && !disabled ? panelId : undefined}
+        aria-haspopup="dialog" onClick={() => {
+          if (!open) setDisplayYear(year);
+          setOpen(!open);
+        }}>
+        <span className="period-calendar-icon"><Calendar size={17} aria-hidden="true" /></span>
+        <span className="period-trigger-copy">
+          <strong>{MONTH_NAMES[month - 1]} {year}</strong>
+          <small>{record?.count ?? 0} {(record?.count ?? 0) === 1 ? 'transaction' : 'transactions'}</small>
         </span>
-      </div>
+        <ChevronDown size={15} aria-hidden="true" />
+      </button>
 
-      {/* Dropdown for Month Selection */}
-      <select
-        id="month-selector-dropdown"
-        aria-label="Select active timeframe month"
-        value={`${selectedYear}-${selectedMonth}`}
-        onChange={(e) => {
-          const [yr, mo] = e.target.value.split('-').map(Number);
-          onSelectMonth(yr, mo);
-        }}
-        style={{
-          backgroundColor: 'transparent',
-          color: '#38bdf8',
-          border: 'none',
-          outline: 'none',
-          fontSize: '0.85rem',
-          fontWeight: 700,
-          cursor: 'pointer',
-          padding: '2px 6px',
-          borderRadius: '4px'
-        }}
-      >
-        {displayMonths.map((m) => (
-          <option
-            key={`${m.year}-${m.month}`}
-            value={`${m.year}-${m.month}`}
-            style={{ backgroundColor: '#0f172a', color: '#f8fafc' }}
-          >
-            {m.label || `${monthNames[m.month - 1]} ${m.year}`} ({m.count} txns)
-          </option>
-        ))}
-      </select>
-
-      {/* Prev / Next Arrows */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
-        <button
-          onClick={handlePrevious}
-          disabled={!canGoPrevious}
-          className="icon-btn"
-          style={{ width: '24px', height: '24px', opacity: canGoPrevious ? 1 : 0.3 }}
-          title="Previous Recorded Month"
-          aria-label="Previous Month"
-        >
-          <ChevronLeft size={14} />
+      <div className="period-navigation" aria-label="Recorded month navigation">
+        <button type="button" className="period-icon-button" title="Previous recorded month" aria-label="Previous recorded month"
+          disabled={disabled || !recorded[index + 1]} onClick={() => select(recorded[index + 1])}>
+          <ChevronLeft size={17} aria-hidden="true" />
         </button>
-        <button
-          onClick={handleNext}
-          disabled={!canGoNext}
-          className="icon-btn"
-          style={{ width: '24px', height: '24px', opacity: canGoNext ? 1 : 0.3 }}
-          title="Next Recorded Month"
-          aria-label="Next Month"
-        >
-          <ChevronRight size={14} />
+        <button type="button" className="period-icon-button" title="Next recorded month" aria-label="Next recorded month"
+          disabled={disabled || !recorded[index - 1]} onClick={() => select(recorded[index - 1])}>
+          <ChevronRight size={17} aria-hidden="true" />
         </button>
       </div>
 
-      {/* Quick Jump to Current Calendar Month if different */}
-      {!isCurrentMonth && (
-        <button
-          onClick={() => onSelectMonth(currentCalendarYear, currentCalendarMonth)}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '4px',
-            fontSize: '0.72rem',
-            padding: '2px 8px',
-            borderRadius: '999px',
-            backgroundColor: 'rgba(99, 102, 241, 0.15)',
-            color: '#a5b4fc',
-            border: '1px solid rgba(99, 102, 241, 0.3)',
-            cursor: 'pointer',
-            fontWeight: 600
-          }}
-          title={`Jump to Current Calendar Month (${monthNames[currentCalendarMonth - 1]} ${currentCalendarYear})`}
-        >
-          <Clock size={11} />
-          <span>Jump to Today</span>
+      {!currentMatch && (
+        <button type="button" className="period-today" disabled={disabled} onClick={() => select({ year: currentYear, month: currentMonth })}>
+          <Clock size={15} aria-hidden="true" /> This month
         </button>
+      )}
+
+      {open && !disabled && (
+        <div id={panelId} ref={panel} className="period-panel" role="dialog" tabIndex={-1} aria-label="Choose a month">
+          <div className="period-panel-heading">
+            <button type="button" className="period-icon-button" aria-label="Previous available year"
+              disabled={yearIndex <= 0} onClick={() => setDisplayYear(years[yearIndex - 1])}>
+              <ChevronLeft size={17} aria-hidden="true" />
+            </button>
+            <strong aria-live="polite">{displayYear}</strong>
+            <button type="button" className="period-icon-button" aria-label="Next available year"
+              disabled={yearIndex >= years.length - 1} onClick={() => setDisplayYear(years[yearIndex + 1])}>
+              <ChevronRight size={17} aria-hidden="true" />
+            </button>
+          </div>
+          <div className="period-month-grid">
+            {MONTH_NAMES.map((shortName, position) => {
+              const tileMonth = position + 1;
+              const date = { year: displayYear, month: tileMonth };
+              const count = records.find((item) => item.year === displayYear && item.month === tileMonth)?.count;
+              const active = displayYear === year && tileMonth === month;
+              const isToday = displayYear === currentYear && tileMonth === currentMonth;
+              const available = count !== undefined || active || isToday;
+              const label = monthLabel.format(new Date(Date.UTC(2000, position, 1)));
+              const countLabel = count ? `${count} ${count === 1 ? 'transaction' : 'transactions'}` : 'No transactions';
+              return (
+                <button type="button" key={shortName} className="period-month" disabled={!available}
+                  aria-pressed={active} aria-label={`${label} ${displayYear}, ${countLabel}`} onClick={() => select(date)}>
+                  <span>{shortName}{active && <Check size={13} aria-hidden="true" />}</span>
+                  <small>{count ? countLabel : isToday ? 'This month' : 'No activity'}</small>
+                </button>
+              );
+            })}
+          </div>
+        </div>
       )}
     </div>
   );

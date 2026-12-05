@@ -1,13 +1,22 @@
 
 import uuid
 import datetime
+import asyncio
+import logging
+import math
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from pydantic import ValidationError
+from threading import Lock
+from time import monotonic
 import pandas as pd
 import joblib
 from sklearn.ensemble import IsolationForest
 from fastapi import FastAPI, Depends, HTTPException, status, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy import text, create_engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from typing import Optional, List
 
@@ -23,6 +32,7 @@ from .models import (
     GoalCreate,
     GoalUpdate,
     GoalResponse,
+    BulkTransactionItem,
     BulkTransactionRequest,
     BulkTransactionResponse,
     ChatMessageRequest,
@@ -35,16 +45,70 @@ from .auth import (
     get_current_user,
     get_current_user_optional,
     require_admin,
+    require_editor,
 )
-from .init_db import init_database
-from .ai_copilot import get_ai_status, handle_ai_chat
+from .init_db import init_database, schema_is_compatible
+from .ai_copilot import get_ai_status, handle_ai_chat, resolve_period
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+_schema_initialized = False
+_next_schema_attempt = 0.0
+_schema_init_lock = Lock()
+_schema_retry_seconds = 5
+_schema_startup_retries = 6
+
+
+def ensure_schema_initialized():
+    global _schema_initialized, _next_schema_attempt
+    if _schema_initialized:
+        return True
+    if not _schema_init_lock.acquire(blocking=False):
+        return False
+    try:
+        if _schema_initialized:
+            return True
+        if monotonic() < _next_schema_attempt:
+            return False
+        try:
+            init_database()
+        except SQLAlchemyError:
+            _next_schema_attempt = monotonic() + _schema_retry_seconds
+            logging.getLogger(__name__).warning("Database initialization deferred; readiness will retry.")
+            return False
+        _schema_initialized = True
+        return True
+    finally:
+        _schema_init_lock.release()
+
+
+async def retry_startup_schema():
+    for _ in range(_schema_startup_retries):
+        await asyncio.sleep(_schema_retry_seconds)
+        if await run_in_threadpool(ensure_schema_initialized):
+            return
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    retry_task = None
+    if not await run_in_threadpool(ensure_schema_initialized):
+        retry_task = asyncio.create_task(retry_startup_schema())
+    app.state.schema_retry = retry_task
+    try:
+        yield
+    finally:
+        if retry_task is not None:
+            retry_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await retry_task
+
 
 app = FastAPI(
     title="FinanceIQ API",
     description="Backend API for FinanceIQ personal financial analytics platform",
-    version="2.1.0"
+    version="2.1.0",
+    lifespan=lifespan
 )
 
 app.add_middleware(
@@ -59,14 +123,6 @@ app.add_middleware(
 )
 
 
-@app.on_event("startup")
-def on_startup():
-    try:
-        init_database()
-    except Exception as exc:
-        print(f"Notice: Database initialization deferred (PostgreSQL check): {exc}")
-
-
 @app.get("/")
 def home():
     return {
@@ -77,10 +133,17 @@ def home():
 
 
 @app.get("/health")
-def health_check():
-    return {
-        "status": "healthy"
-    }
+def health_check(db: Session = Depends(get_db)):
+    try:
+        ready = ensure_schema_initialized() and schema_is_compatible(db)
+    except SQLAlchemyError:
+        ready = False
+    if not ready:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database or application schema is unavailable."
+        )
+    return {"status": "healthy"}
 
 
 @app.get("/database-test")
@@ -110,6 +173,7 @@ def signup(payload: UserSignup, db: Session = Depends(get_db)):
     """
     email_clean = payload.email.strip().lower()
 
+    db.execute(text("SELECT pg_advisory_xact_lock(57163, 1)"))
     # Check if email exists
     existing = db.execute(
         text("SELECT id FROM users WHERE email = :email"),
@@ -123,7 +187,7 @@ def signup(payload: UserSignup, db: Session = Depends(get_db)):
 
     # Generate next unique user_id (e.g. U151, U152...)
     max_id_res = db.execute(text("""
-        SELECT COALESCE(MAX(CAST(SUBSTRING(user_id FROM 2) AS INTEGER)), 150)
+        SELECT GREATEST(COALESCE(MAX(CAST(SUBSTRING(user_id FROM 2) AS INTEGER)), 150), 150)
         FROM (
             SELECT user_id FROM transactions WHERE user_id ~ '^U[0-9]+$'
             UNION
@@ -137,8 +201,8 @@ def signup(payload: UserSignup, db: Session = Depends(get_db)):
 
     insert_res = db.execute(
         text("""
-            INSERT INTO users (user_id, email, hashed_password, salt, full_name)
-            VALUES (:user_id, :email, :hashed_password, :salt, :full_name)
+            INSERT INTO users (user_id, email, hashed_password, salt, full_name, role)
+            VALUES (:user_id, :email, :hashed_password, :salt, :full_name, 'user')
             RETURNING id, user_id, email, full_name, created_at;
         """),
         {
@@ -171,6 +235,10 @@ def signup(payload: UserSignup, db: Session = Depends(get_db)):
 
 @app.post("/auth/login", response_model=TokenResponse)
 def login(payload: UserLogin, db: Session = Depends(get_db)):
+    return authenticate_credentials(payload, db)
+
+
+def authenticate_credentials(payload: UserLogin, db: Session, *, admin_only: bool = False):
     email_clean = payload.email.strip().lower()
 
     result = db.execute(
@@ -184,6 +252,9 @@ def login(payload: UserLogin, db: Session = Depends(get_db)):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password credentials."
         )
+
+    if admin_only and user_row.role != "admin":
+        raise HTTPException(status_code=403, detail="Administrator credentials required.")
 
     user_dict = {
         "id": user_row.id,
@@ -210,17 +281,12 @@ def demo_login(db: Session = Depends(get_db)):
     without disclosing or requiring passwords in the UI.
     """
     result = db.execute(
-        text("SELECT id, user_id, email, full_name, COALESCE(role, 'user') AS role, created_at FROM users WHERE user_id = 'U036' LIMIT 1")
+        text("SELECT id, user_id, email, full_name, COALESCE(role, 'user') AS role, created_at FROM users WHERE user_id = 'U036' AND COALESCE(role, 'user') = 'user' LIMIT 1")
     )
     user_row = result.fetchone()
 
     if not user_row:
-        # Re-initialize demo user if needed
-        init_database()
-        result = db.execute(
-            text("SELECT id, user_id, email, full_name, COALESCE(role, 'user') AS role, created_at FROM users WHERE user_id = 'U036' LIMIT 1")
-        )
-        user_row = result.fetchone()
+        raise HTTPException(status_code=404, detail="The user demo account is unavailable.")
 
     user_dict = {
         "id": user_row.id,
@@ -231,7 +297,8 @@ def demo_login(db: Session = Depends(get_db)):
         "created_at": str(user_row.created_at) if user_row.created_at else None
     }
 
-    token = create_access_token(user_dict)
+    user_dict["is_demo"] = True
+    token = create_access_token(user_dict, session_kind="demo")
 
     return {
         "access_token": token,
@@ -270,38 +337,8 @@ def forgot_password(payload: ForgotPasswordRequest):
 
 
 @app.post("/auth/admin-demo-login", response_model=TokenResponse)
-def admin_demo_login(db: Session = Depends(get_db)):
-    """
-    Direct demo login for System Administrator (admin@financeiq.com).
-    """
-    result = db.execute(
-        text("SELECT id, user_id, email, full_name, COALESCE(role, 'admin') AS role, created_at FROM users WHERE email = 'admin@financeiq.com' LIMIT 1")
-    )
-    user_row = result.fetchone()
-
-    if not user_row:
-        init_database()
-        result = db.execute(
-            text("SELECT id, user_id, email, full_name, COALESCE(role, 'admin') AS role, created_at FROM users WHERE email = 'admin@financeiq.com' LIMIT 1")
-        )
-        user_row = result.fetchone()
-
-    user_dict = {
-        "id": user_row.id,
-        "user_id": user_row.user_id,
-        "email": user_row.email,
-        "full_name": user_row.full_name,
-        "role": "admin",
-        "created_at": str(user_row.created_at) if user_row.created_at else None
-    }
-
-    token = create_access_token(user_dict)
-
-    return {
-        "access_token": token,
-        "token_type": "bearer",
-        "user": user_dict
-    }
+def admin_demo_login(payload: UserLogin, db: Session = Depends(get_db)):
+    return authenticate_credentials(payload, db, admin_only=True)
 
 
 # ==================================================
@@ -522,17 +559,50 @@ def get_me(current_user: dict = Depends(get_current_user)):
 # TRANSACTIONS MANAGEMENT ENDPOINTS
 # ==================================================
 
+def transaction_fields(payload):
+    date = payload.date.strip()
+    try:
+        if datetime.date.fromisoformat(date).isoformat() != date:
+            raise ValueError()
+    except ValueError:
+        raise ValueError("Enter a valid date in YYYY-MM-DD format.") from None
+    kind = payload.transaction_type.strip().capitalize()
+    if kind not in {"Income", "Expense"}:
+        raise ValueError("Transaction type must be Income or Expense.")
+    if not math.isfinite(payload.amount) or payload.amount <= 0:
+        raise ValueError("Amount must be finite and greater than zero.")
+    fields = {
+        "date": date, "transaction_type": kind, "amount": payload.amount,
+        "category": (payload.category or "Other").strip() or "Other",
+        "payment_mode": (payload.payment_mode or "Bank").strip() or "Bank",
+        "location": (payload.location or "Unknown").strip() or "Unknown",
+        "notes": (payload.notes or "").strip(),
+    }
+    for key, limit in {"category": 100, "payment_mode": 50, "location": 100}.items():
+        if len(fields[key]) > limit:
+            raise ValueError(f"{key.replace('_', ' ').capitalize()} must be at most {limit} characters.")
+    return fields
+
+
+def validated_transaction(payload):
+    try:
+        return transaction_fields(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
 @app.post("/transactions")
 def create_transaction(
     payload: TransactionCreate,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_editor),
     db: Session = Depends(get_db)
 ):
     """
     Records a new transaction for the authenticated user and persists it to PostgreSQL.
     """
     user_id = current_user["user_id"]
-    new_txn_id = f"T_{uuid.uuid4().hex[:7].upper()}"
+    new_txn_id = f"T_{uuid.uuid4().hex}"
+    fields = validated_transaction(payload)
 
     db.execute(
         text("""
@@ -559,40 +629,63 @@ def create_transaction(
                 :notes
             );
         """),
-        {
-            "transaction_id": new_txn_id,
-            "user_id": user_id,
-            "date": payload.date,
-            "transaction_type": payload.transaction_type,
-            "category": payload.category,
-            "amount": abs(payload.amount),
-            "payment_mode": payload.payment_mode or "UPI",
-            "location": payload.location or "Online",
-            "notes": payload.notes or ""
-        }
+        dict(fields, transaction_id=new_txn_id, user_id=user_id)
     )
     db.commit()
 
     return {
         "status": "success",
-        "transaction": {
-            "transaction_id": new_txn_id,
-            "user_id": user_id,
-            "date": payload.date,
-            "transaction_type": payload.transaction_type,
-            "category": payload.category,
-            "amount": abs(payload.amount),
-            "payment_mode": payload.payment_mode,
-            "location": payload.location,
-            "notes": payload.notes
-        }
+        "transaction": dict(fields, transaction_id=new_txn_id, user_id=user_id)
     }
+
+
+@app.put("/transactions/{transaction_id}")
+def update_transaction(
+    transaction_id: str, payload: TransactionCreate,
+    current_user: dict = Depends(require_editor), db: Session = Depends(get_db)
+):
+    fields = dict(validated_transaction(payload), transaction_id=transaction_id, user_id=current_user["user_id"])
+    result = db.execute(text("""
+        UPDATE transactions SET date = :date, transaction_type = :transaction_type,
+            category = :category, amount = :amount, payment_mode = :payment_mode,
+            location = :location, notes = :notes
+        WHERE transaction_id = :transaction_id AND user_id = :user_id
+    """), fields)
+    if not result.rowcount:
+        raise HTTPException(status_code=404, detail="Transaction not found.")
+    db.commit()
+    return {"status": "success", "transaction": fields}
+
+
+@app.delete("/transactions/{transaction_id}")
+def archive_transaction(
+    transaction_id: str, current_user: dict = Depends(require_editor), db: Session = Depends(get_db)
+):
+    result = db.execute(text("""
+        WITH removed AS (
+            DELETE FROM transactions WHERE transaction_id = :transaction_id AND user_id = :user_id
+            RETURNING *
+        )
+        INSERT INTO archived_transactions (transaction_id, user_id, record)
+        SELECT transaction_id, user_id, to_jsonb(removed) FROM removed
+    """), {"transaction_id": transaction_id, "user_id": current_user["user_id"]})
+    if not result.rowcount:
+        raise HTTPException(status_code=404, detail="Transaction not found.")
+    db.commit()
+    return {"status": "success"}
+
+
+def import_signature(row):
+    return (
+        str(row["date"]), row["transaction_type"], abs(float(row["amount"])),
+        *(str(row[key] or "").strip().casefold() for key in ("category", "payment_mode", "location", "notes")),
+    )
 
 
 @app.post("/transactions/bulk", response_model=BulkTransactionResponse)
 def bulk_create_transactions(
     payload: BulkTransactionRequest,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_editor),
     db: Session = Depends(get_db)
 ):
     """
@@ -609,19 +702,17 @@ def bulk_create_transactions(
             "errors": ["No transactions provided in upload"]
         }
 
-    # Fetch existing transaction signatures for this user to prevent accidental duplicates
+    # Serialize overlapping imports for the same account.
+    db.execute(text("SELECT id FROM users WHERE user_id = :user_id FOR UPDATE"), {"user_id": user_id})
     existing_res = db.execute(
         text("""
-            SELECT date, transaction_type, amount, COALESCE(notes, '') as notes
+            SELECT date, transaction_type, amount, category, payment_mode, location, notes
             FROM transactions
-            WHERE user_id = :user_id
+            WHERE user_id = :user_id AND amount IS NOT NULL
         """),
         {"user_id": user_id}
     )
-    existing_set = {
-        (str(r.date), r.transaction_type, round(float(r.amount), 2), r.notes.strip().lower())
-        for r in existing_res.fetchall()
-    }
+    existing_set = {import_signature(row) for row in existing_res.mappings()}
 
     imported = 0
     skipped = 0
@@ -631,43 +722,21 @@ def bulk_create_transactions(
 
     for idx, item in enumerate(payload.transactions):
         try:
-            amt = abs(float(item.amount))
-            if amt <= 0:
-                skipped += 1
-                continue
-
-            raw_type = (item.transaction_type or "").strip().capitalize()
-            if raw_type not in ["Income", "Expense"]:
-                skipped += 1
-                continue
-
-            d_str = str(item.date).strip()
-            # Validate ISO date format YYYY-MM-DD
-            datetime.date.fromisoformat(d_str)
-
-            notes_clean = (item.notes or "").strip()
-            sig = (d_str, raw_type, round(amt, 2), notes_clean.lower())
+            fields = transaction_fields(BulkTransactionItem.model_validate(item))
+            sig = import_signature(fields)
 
             if sig in existing_set:
                 skipped += 1
                 continue
 
             existing_set.add(sig)
-            new_txn_id = f"T_{uuid.uuid4().hex[:7].upper()}"
-
-            insert_records.append({
-                "transaction_id": new_txn_id,
-                "user_id": user_id,
-                "date": d_str,
-                "transaction_type": raw_type,
-                "category": (item.category or "Other").strip(),
-                "amount": amt,
-                "payment_mode": item.payment_mode or "Bank",
-                "location": item.location or "Unknown",
-                "notes": notes_clean
-            })
+            insert_records.append(dict(fields, transaction_id=f"T_{uuid.uuid4().hex}", user_id=user_id))
             imported += 1
-        except Exception as e:
+        except ValidationError:
+            failed += 1
+            if len(errors) < 5:
+                errors.append(f"Row {idx + 1}: Missing or invalid transaction fields.")
+        except ValueError as e:
             failed += 1
             if len(errors) < 5:
                 errors.append(f"Row {idx + 1}: {str(e)}")
@@ -686,7 +755,7 @@ def bulk_create_transactions(
             """),
             insert_records
         )
-        db.commit()
+    db.commit()
 
     return {
         "status": "success",
@@ -699,11 +768,16 @@ def bulk_create_transactions(
 
 @app.get("/transactions/recent")
 def recent_transactions(
-    limit: int = 50,
+    limit: int = Query(50, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    year: Optional[int] = Query(None, ge=1, le=9999),
+    month: Optional[int] = Query(None, ge=1, le=12),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     target_user_id = current_user["user_id"]
+    if (year is None) != (month is None):
+        raise HTTPException(status_code=422, detail="Provide both year and month.")
 
     result = db.execute(
         text("""
@@ -719,10 +793,12 @@ def recent_transactions(
                 notes
             FROM transactions
             WHERE user_id = :user_id
+              AND (CAST(:year AS integer) IS NULL OR
+                   (EXTRACT(YEAR FROM date) = :year AND EXTRACT(MONTH FROM date) = :month))
             ORDER BY date DESC, transaction_id DESC
-            LIMIT :limit
+            LIMIT :limit OFFSET :offset
         """),
-        {"user_id": target_user_id, "limit": limit}
+        {"user_id": target_user_id, "limit": limit, "offset": offset, "year": year, "month": month}
     )
     rows = result.fetchall()
 
@@ -786,8 +862,8 @@ def analytics_summary(
 
 @app.get("/analytics/month-summary", response_model=MonthSummaryResponse)
 def analytics_month_summary(
-    year: Optional[int] = Query(None),
-    month: Optional[int] = Query(None),
+    year: Optional[int] = Query(None, ge=1, le=9999),
+    month: Optional[int] = Query(None, ge=1, le=12),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -798,7 +874,10 @@ def analytics_month_summary(
     """
     target_user_id = current_user["user_id"]
 
-    if not year or not month:
+    if (year is None) != (month is None):
+        raise HTTPException(status_code=422, detail="Provide both year and month for a specific period.")
+
+    if year is None:
         # Determine latest month for this user
         latest_res = db.execute(
             text("""
@@ -902,23 +981,29 @@ def analytics_available_months(
 
 @app.get("/analytics/categories")
 def analytics_categories(
+    year: Optional[int] = Query(None, ge=1, le=9999),
+    month: Optional[int] = Query(None, ge=1, le=12),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     target_user_id = current_user["user_id"]
+    if (year is None) != (month is None):
+        raise HTTPException(status_code=422, detail="Provide both year and month.")
 
     result = db.execute(
         text("""
             SELECT
-                category,
+                COALESCE(NULLIF(TRIM(category), ''), 'Other') AS category,
                 SUM(ABS(amount)) AS total_spending,
                 COUNT(*) AS transaction_count
             FROM transactions
             WHERE transaction_type = 'Expense' AND user_id = :user_id
-            GROUP BY category
-            ORDER BY total_spending DESC
+              AND (CAST(:year AS integer) IS NULL OR
+                   (EXTRACT(YEAR FROM date) = :year AND EXTRACT(MONTH FROM date) = :month))
+            GROUP BY 1
+            ORDER BY total_spending DESC, 1
         """),
-        {"user_id": target_user_id}
+        {"user_id": target_user_id, "year": year, "month": month}
     )
     rows = result.fetchall()
 
@@ -974,8 +1059,7 @@ def expense_prediction(
     db: Session = Depends(get_db)
 ):
     """
-    Predicts the user's next month's total expenses
-    using the trained FinanceIQ Random Forest model.
+    Estimates expenses for the next calendar month.
     """
 
     # Always use the authenticated user's ID.
@@ -983,17 +1067,10 @@ def expense_prediction(
     target_user_id = current_user["user_id"]
 
     model_path = PROJECT_ROOT / "Analytics" / "ML" / "expense_prediction_model.pkl"
-
-    if not model_path.exists():
-        raise HTTPException(
-            status_code=404,
-            detail="Expense prediction model has not been trained yet."
-        )
-
-    saved_model = joblib.load(model_path)
-
-    model = saved_model["model"]
-    features = saved_model["features"]
+    today = datetime.date.today()
+    current_month = pd.Timestamp(today.replace(day=1))
+    next_month = current_month + pd.DateOffset(months=1)
+    prediction_month = next_month.strftime("%Y-%m")
 
     result = db.execute(
         text("""
@@ -1004,19 +1081,20 @@ def expense_prediction(
             WHERE user_id = :user_id
               AND transaction_type = 'Expense'
               AND amount > 0
-              AND date IS NOT NULL
+              AND date <= :today
             ORDER BY date
         """),
-        {"user_id": target_user_id}
+        {"user_id": target_user_id, "today": today}
     )
 
     rows = result.fetchall()
 
-    if len(rows) < 6:
+    if not rows:
         return {
             "user_id": target_user_id,
             "status": "insufficient_data",
-            "message": "At least 6 months of expense history is required for prediction."
+            "prediction_month": prediction_month,
+            "message": "Add an expense to see an estimated monthly baseline."
         }
 
     expense_data = pd.DataFrame(
@@ -1029,7 +1107,13 @@ def expense_prediction(
         ]
     )
 
-    expense_data["date"] = pd.to_datetime(expense_data["date"])
+    expense_data["date"] = pd.to_datetime(expense_data["date"], errors="coerce")
+    expense_data = expense_data[
+        expense_data["date"].notna() & expense_data["amount"].map(math.isfinite)
+    ]
+    if expense_data.empty:
+        return {"status": "insufficient_data", "prediction_month": prediction_month,
+                "message": "No valid expense history is available."}
     expense_data["month"] = expense_data["date"].dt.to_period("M")
 
     monthly = (
@@ -1042,18 +1126,16 @@ def expense_prediction(
     monthly["month"] = monthly["month"].dt.to_timestamp()
     monthly = monthly.sort_values("month").reset_index(drop=True)
 
+    monthly = monthly[monthly["amount"].map(math.isfinite)]
     amounts = monthly["amount"]
+    if amounts.empty:
+        return {"status": "insufficient_data", "prediction_month": prediction_month,
+                "message": "No finite monthly expenses are available."}
 
-    if len(monthly) < 7:
-        return {
-            "user_id": target_user_id,
-            "status": "insufficient_data",
-            "message": "At least 7 monthly expense records are required for prediction."
-        }
-
+    latest_month = monthly["month"].iloc[-1]
     previous_month = amounts.iloc[-1]
-    two_months_ago = amounts.iloc[-2]
-    three_months_ago = amounts.iloc[-3]
+    two_months_ago = amounts.iloc[-2] if len(amounts) > 1 else previous_month
+    three_months_ago = amounts.iloc[-3] if len(amounts) > 2 else two_months_ago
 
     average_last_3_months = amounts.iloc[-3:].mean()
     average_last_6_months = amounts.iloc[-6:].mean()
@@ -1081,8 +1163,6 @@ def expense_prediction(
     else:
         recent_vs_user_average = 1
 
-    next_month = monthly["month"].iloc[-1] + pd.DateOffset(months=1)
-
     input_data = pd.DataFrame(
         [{
             "previous_month": previous_month,
@@ -1103,15 +1183,23 @@ def expense_prediction(
         }]
     )
 
-    prediction = float(
-        model.predict(input_data[features])[0]
-    )
-
-    prediction = max(0, prediction)
+    prediction = float(previous_month)
+    method = "previous_month_baseline"
+    contiguous = monthly["month"].tail(7).dt.to_period("M").astype("int64").diff().dropna().eq(1).all()
+    if latest_month == current_month and len(monthly) >= 7 and contiguous and model_path.is_file():
+        try:
+            artifact = joblib.load(model_path)
+            if artifact.get("model_is_better_than_baseline"):
+                candidate = float(artifact["model"].predict(input_data[artifact["features"]])[0])
+                if math.isfinite(candidate) and candidate >= 0:
+                    prediction, method = candidate, "random_forest"
+        except Exception:
+            logging.getLogger(__name__).warning("Forecast artifact unavailable; using previous-month baseline.")
 
     return {
         "user_id": target_user_id,
         "status": "success",
+        "method": method,
         "predicted_next_month_expense": round(prediction, 2),
         "recent_average_3_months": round(
             float(average_last_3_months), 2
@@ -1125,7 +1213,10 @@ def expense_prediction(
         "spending_change_percent": round(
             float(spending_change_percent), 2
         ),
-        "prediction_month": next_month.strftime("%Y-%m")
+        "prediction_month": prediction_month,
+        "history_through_month": latest_month.strftime("%Y-%m"),
+        "history_includes_current_month": bool(latest_month == current_month),
+        "comparison_month": monthly["month"].iloc[-2].strftime("%Y-%m") if len(monthly) > 1 else None
     }
 
 # ==================================================
@@ -1176,19 +1267,29 @@ def unusual_expenses(
 
     data = pd.DataFrame(rows)
     data["amount"] = pd.to_numeric(data["amount"], errors="coerce")
-    data = data.dropna(subset=["amount"])
+    data = data.loc[data["amount"].map(math.isfinite) & data["amount"].gt(0)].copy()
+    category = data["category"].fillna("").str.strip().str.lower().str.replace(r"\s+", " ", regex=True)
+    rent_categories = {"rent", "house rent", "home rent", "flat rent", "apartment rent", "monthly rent", "rent payment"}
+    rent_notes = data["notes"].fillna("").str.contains(
+        r"\b(?:monthly rent|rent payment|(?:apartment|flat|house|home) rent)\b", case=False, regex=True
+    )
+    data = data.loc[category.ne("") & ~category.isin(rent_categories) & ~rent_notes].copy()
+    grouped = data.groupby(category)["amount"]
+    data["usual_amount"] = grouped.transform("median")
+    data = data.loc[grouped.transform("size").ge(5)].copy()
 
     if len(data) < 10:
         return {
             "user_id": target_user_id,
             "status": "insufficient_data",
-            "message": "Add more transactions to detect unusual spending patterns.",
+            "message": "More expenses in the same categories are needed to spot unusual amounts.",
             "unusual_expenses": []
         }
 
-    # Log transformation reduces the effect of very large legitimate expenses.
+    # Compare each expense with the user's typical amount in the same category.
+    multiple = data["amount"] / data["usual_amount"]
     model_data = pd.DataFrame({
-        "amount": __import__("numpy").log1p(data["amount"].values)
+        "amount_ratio": __import__("numpy").log1p(multiple.to_numpy())
     })
 
     detector = IsolationForest(
@@ -1200,10 +1301,9 @@ def unusual_expenses(
     labels = detector.fit_predict(model_data)
     scores = detector.decision_function(model_data)
 
-    data["anomaly"] = labels == -1
     data["anomaly_score"] = scores
 
-    anomalies = data[data["anomaly"]].copy()
+    anomalies = data.loc[(labels == -1) & multiple.ge(2)]
 
     # Return the strongest unusual transactions first.
     anomalies = anomalies.sort_values(
@@ -1213,17 +1313,10 @@ def unusual_expenses(
 
     unusual_expenses = []
 
-    median_expense = float(data["amount"].median())
-
     for _, row in anomalies.iterrows():
         amount = float(row["amount"])
-
-        if amount >= median_expense * 3:
-            severity = "high"
-        elif amount >= median_expense * 2:
-            severity = "medium"
-        else:
-            severity = "low"
+        usual_amount = float(row["usual_amount"])
+        severity = "high" if amount >= usual_amount * 3 else "medium"
 
         unusual_expenses.append({
             "transaction_id": row["transaction_id"],
@@ -1234,6 +1327,8 @@ def unusual_expenses(
             "location": row["location"],
             "notes": row["notes"],
             "severity": severity,
+            "usual_amount": round(usual_amount, 2),
+            "reason": "Higher than your usual spending in this category.",
             "anomaly_score": round(float(row["anomaly_score"]), 4)
         })
 
@@ -1354,7 +1449,7 @@ def get_user_goals(
 @app.post("/goals", response_model=GoalResponse)
 def create_goal(
     payload: GoalCreate,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_editor),
     db: Session = Depends(get_db)
 ):
     """
@@ -1363,9 +1458,9 @@ def create_goal(
     user_id = current_user["user_id"]
     new_goal_id = f"G_{uuid.uuid4().hex[:8].upper()}"
 
-    target_amt = abs(payload.target_amount)
-    curr_saved = abs(payload.current_saved or 0.0)
-    target_d = datetime.date.fromisoformat(payload.target_date)
+    target_amt = payload.target_amount
+    curr_saved = payload.current_saved or 0.0
+    target_d = payload.target_date
     today = datetime.date.today()
 
     months_remaining = max(1, (target_d.year - today.year) * 12 + (target_d.month - today.month))
@@ -1400,7 +1495,7 @@ def create_goal(
         "current_saved": curr_saved,
         "remaining_amount": rem_amt,
         "progress_percent": progress_pct,
-        "target_date": payload.target_date,
+        "target_date": target_d.isoformat(),
         "months_remaining": months_remaining,
         "original_monthly_target": initial_monthly,
         "current_required_monthly_saving": req_monthly,
@@ -1415,7 +1510,7 @@ def create_goal(
 def update_goal(
     goal_id: str,
     payload: GoalUpdate,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_editor),
     db: Session = Depends(get_db)
 ):
     """
@@ -1438,10 +1533,10 @@ def update_goal(
         params["name"] = payload.name.strip()
     if payload.target_amount is not None:
         updates.append("target_amount = :target_amount")
-        params["target_amount"] = abs(payload.target_amount)
+        params["target_amount"] = payload.target_amount
     if payload.current_saved is not None:
         updates.append("current_saved = :current_saved")
-        params["current_saved"] = abs(payload.current_saved)
+        params["current_saved"] = payload.current_saved
     if payload.target_date is not None:
         updates.append("target_date = :target_date")
         params["target_date"] = payload.target_date
@@ -1460,7 +1555,7 @@ def update_goal(
 @app.delete("/goals/{goal_id}")
 def delete_goal(
     goal_id: str,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_editor),
     db: Session = Depends(get_db)
 ):
     """
@@ -1593,24 +1688,14 @@ def ai_chat(
     strictly grounded on the authenticated user's isolated data.
     """
     try:
-        user_currency = current_user.get("currency") or "INR"
-        res = handle_ai_chat(db, current_user, payload.message, currency=user_currency)
+        period = resolve_period(payload.message, payload.year, payload.month, payload.date)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Provide a valid calendar date or year and month.") from None
+    try:
+        res = handle_ai_chat(
+            db, current_user, payload.message, currency=current_user.get("currency") or "INR",
+            period=period, comparison_months=payload.comparison_months, openai_opt_in=payload.openai_opt_in
+        )
         return ChatResponse(**res)
-    except Exception as exc:
-        import logging
-        logging.getLogger("uvicorn.error").error(
-            f"Unhandled exception in /ai/chat for user {current_user.get('user_id')}: {exc}",
-            exc_info=True
-        )
-        user_name = current_user.get("full_name") or "there"
-        return ChatResponse(
-            reply=f"Hello {user_name}! I am FinanceIQ AI Assistant. I can help analyze your income, expenses, Needs vs Wants distribution, and savings goals. How can I help you today?",
-            provider="builtin_analytics_engine",
-            provider_label="FinanceIQ Analytics Engine",
-            model="FinanceIQ Analytics Engine",
-            configured=False,
-            setup_required=None,
-            data_points=None
-        )
-
-
+    except SQLAlchemyError:
+        raise HTTPException(status_code=503, detail="Financial data is unavailable. Try again shortly.") from None

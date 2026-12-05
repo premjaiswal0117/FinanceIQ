@@ -1,9 +1,10 @@
 import React from 'react';
-import { AlertTriangle, RefreshCw, Terminal, CheckCircle2 } from 'lucide-react';
+import { AlertTriangle, RefreshCw } from 'lucide-react';
 
-export function ErrorBanner({ message, onRetry, isRefreshing }) {
+export function ErrorBanner({ message, onRetry, isRefreshing, partial }) {
   return (
     <div
+      role="alert"
       style={{
         background: 'linear-gradient(135deg, rgba(244, 63, 94, 0.12), rgba(225, 29, 72, 0.05))',
         border: '1px solid rgba(244, 63, 94, 0.3)',
@@ -35,10 +36,10 @@ export function ErrorBanner({ message, onRetry, isRefreshing }) {
           </div>
           <div>
             <h3 style={{ fontSize: '1rem', fontWeight: 600, color: '#ffe4e6', marginBottom: '0.2rem' }}>
-              Backend API Connection Unavailable
+              {partial ? 'Dashboard refresh incomplete' : 'Dashboard refresh failed'}
             </h3>
             <p style={{ fontSize: '0.875rem', color: '#fda4af', margin: 0 }}>
-              {message || 'Unable to establish connection with FastAPI backend at http://127.0.0.1:8000'}
+              {message}. Affected sections may show older data or be unavailable.
             </p>
           </div>
         </div>
@@ -55,27 +56,11 @@ export function ErrorBanner({ message, onRetry, isRefreshing }) {
             }}
           >
             <RefreshCw size={15} style={{ animation: isRefreshing ? 'spin 1s linear infinite' : 'none' }} />
-            {isRefreshing ? 'Retrying Connection...' : 'Retry Connection'}
+            {isRefreshing ? 'Refreshing…' : 'Retry refresh'}
           </button>
         )}
       </div>
 
-      <div
-        style={{
-          background: 'rgba(0, 0, 0, 0.35)',
-          borderRadius: 'var(--radius-md)',
-          padding: '0.75rem 1rem',
-          fontSize: '0.82rem',
-          color: '#cbd5e1',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '0.6rem',
-          fontFamily: "'JetBrains Mono', monospace"
-        }}
-      >
-        <Terminal size={15} style={{ color: '#94a3b8', flexShrink: 0 }} />
-        <span>Tip: Ensure FastAPI is active in terminal: <code style={{ color: '#38bdf8' }}>uvicorn app.main:app --reload --port 8000</code></span>
-      </div>
     </div>
   );
 }

@@ -8,7 +8,6 @@ import {
   Mail,
   User,
   ShieldCheck,
-  ShieldAlert,
   Sparkles,
   Wallet,
   BarChart3,
@@ -24,7 +23,6 @@ export function AuthModal({ initialTab = 'login' }) {
     login,
     signup,
     demoLogin,
-    adminDemoLogin,
     forgotPassword,
     loading,
     error,
@@ -87,12 +85,11 @@ export function AuthModal({ initialTab = 'login' }) {
 
   const handleDemoLogin = async () => {
     clearError();
-    await demoLogin();
-  };
-
-  const handleAdminDemoLogin = async () => {
-    clearError();
-    await adminDemoLogin();
+    try {
+      await demoLogin();
+    } catch {
+      // AuthContext displays the request error.
+    }
   };
 
   const handleForgotPassword = async (event) => {
@@ -100,12 +97,11 @@ export function AuthModal({ initialTab = 'login' }) {
 
     setForgotMessage('');
 
-    const result = await forgotPassword(forgotEmail);
-
-    if (result !== false) {
-      setForgotMessage(
-        'If an account exists with this email, password reset instructions have been sent.'
-      );
+    try {
+      const result = await forgotPassword(forgotEmail);
+      setForgotMessage(result.message);
+    } catch {
+      // AuthContext displays the request error.
     }
   };
 
@@ -396,7 +392,7 @@ export function AuthModal({ initialTab = 'login' }) {
                       size={18}
                       className="auth-spinner"
                     />
-                    Please wait...
+                    {tab === 'login' ? 'Signing in…' : 'Creating account…'}
                   </>
                 ) : (
                   <>
@@ -434,33 +430,10 @@ export function AuthModal({ initialTab = 'login' }) {
               <ArrowRight size={16} />
             </button>
 
-            <button
-              type="button"
-              className="auth-demo-btn"
-              onClick={handleAdminDemoLogin}
-              disabled={loading}
-              style={{
-                marginTop: '0.6rem',
-                borderColor: 'rgba(239, 68, 68, 0.3)',
-                background: 'linear-gradient(135deg, rgba(239, 68, 68, 0.08), rgba(15, 23, 42, 0.7))'
-              }}
-            >
-              <ShieldAlert size={17} color="#f87171" />
-
-              <div>
-                <strong style={{ color: '#fca5a5' }}>System Administrator Demo</strong>
-                <span>
-                  Admin dashboard, Airflow ETL & system metrics
-                </span>
-              </div>
-
-              <ArrowRight size={16} color="#f87171" />
-            </button>
-
             <div className="auth-footer-note" style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                 <ShieldCheck size={14} />
-                <span>Normal users see only their own data. Admin credentials: admin@financeiq.com</span>
+                <span>Normal users see only their own data.</span>
               </div>
             </div>
 

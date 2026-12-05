@@ -69,6 +69,7 @@ export function analyzeFinancialCapacity({
 
   let avgMonthlyEssential = 0;
   let avgMonthlyDiscretionary = 0;
+  const numMonths = Math.max(1, monthly.length);
 
   if (expenseTxns.length >= 5) {
     let totalEssential = 0;
@@ -84,7 +85,6 @@ export function analyzeFinancialCapacity({
       }
     });
 
-    const numMonths = Math.max(1, monthly.length || 1);
     avgMonthlyEssential = totalEssential / numMonths;
     avgMonthlyDiscretionary = totalDiscretionary / numMonths;
   } else if (monthly.length > 0) {

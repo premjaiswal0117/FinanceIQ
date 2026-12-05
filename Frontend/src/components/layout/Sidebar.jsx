@@ -159,6 +159,8 @@ export function Sidebar({
           return (
             <button
               key={item.id}
+              className="sidebar-nav-item"
+              aria-current={isActive ? 'page' : undefined}
               onClick={() => onSelectTab(item.id)}
               style={{
                 display: 'flex',

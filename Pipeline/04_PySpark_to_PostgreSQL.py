@@ -1,7 +1,8 @@
 import os
 from pathlib import Path
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, year, month, dayofmonth, when, sum
+from pyspark.sql import Window
+from pyspark.sql.functions import col, year, month, dayofmonth, when, sum, row_number, trim
 import psycopg2
 from psycopg2.extras import execute_batch
 
@@ -25,9 +26,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Case-resilient path for Linux and Windows
 processed_dir = BASE_DIR / "Data" / "Processed" if (BASE_DIR / "Data" / "Processed").exists() else BASE_DIR / "Data" / "processed"
 
-INPUT_PATH = str(
-    processed_dir / "cleaned_transactions.csv"
-)
+INPUT_PATH = os.getenv("FINANCEIQ_PROCESSED_CSV", str(processed_dir / "cleaned_transactions.csv"))
 
 
 # ==================================================
@@ -38,6 +37,11 @@ df = spark.read.csv(
     INPUT_PATH,
     header=True,
     inferSchema=True
+)
+df = df.filter(
+    (trim(col("transaction_id")) != "") & (trim(col("user_id")) != "")
+    & col("date").isNotNull() & (col("amount") > 0) & (col("amount") < float("inf"))
+    & col("transaction_type").isin("Income", "Expense")
 )
 
 print("\n========== INPUT DATA ==========")
@@ -70,9 +74,8 @@ print(
 # 5. REMOVE DUPLICATE TRANSACTION IDs
 # ==================================================
 
-df = df.dropDuplicates(
-    ["transaction_id"]
-)
+priority = Window.partitionBy("transaction_id").orderBy(*(col(name).asc_nulls_first() for name in df.columns))
+df = df.withColumn("_row", row_number().over(priority)).filter(col("_row") == 1).drop("_row")
 
 deduplicated_count = df.count()
 
@@ -181,17 +184,12 @@ monthly_spending.show(
 
 
 # ==================================================
-# 9. CONVERT PYSPARK DATA TO PANDAS
+# 9. PREPARE THE DATABASE LOAD
 # ==================================================
 
 print("\n========== PREPARING DATABASE LOAD ==========")
 
-final_df = df.toPandas()
-
-print(
-    "Rows ready for PostgreSQL:",
-    len(final_df)
-)
+print("Rows ready for PostgreSQL:", deduplicated_count)
 
 
 # ==================================================
@@ -247,16 +245,12 @@ print("Transactions table ready")
 
 
 # ==================================================
-# 12. CLEAR EXISTING TRANSACTIONS (OPTIONAL / SAFEGUARDED)
+# 12. PRESERVE EXISTING TRANSACTIONS
 # ==================================================
 
-should_truncate = os.getenv("RELOAD_TRUNCATE", "false").lower() in ("true", "1", "yes")
-
-if should_truncate:
-    cursor.execute("TRUNCATE TABLE transactions;")
-    print("Existing transaction data cleared (RELOAD_TRUNCATE=true)")
-else:
-    print("Preserving existing transactions (batch upsert mode: ON CONFLICT DO NOTHING)")
+print("Preserving existing transaction records.")
+cursor.execute("SELECT to_regclass('archived_transactions')")
+has_archive = cursor.fetchone()[0] is not None
 
 
 # ==================================================
@@ -275,26 +269,24 @@ INSERT INTO transactions (
     location,
     notes
 )
-VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s
+{archive_filter}
 ON CONFLICT (transaction_id) DO NOTHING;
-"""
+""".format(archive_filter=(
+    "WHERE NOT EXISTS (SELECT 1 FROM archived_transactions WHERE transaction_id = %s)"
+    if has_archive else ""
+))
 
-records = [
-    (
-        row["transaction_id"],
-        row["user_id"],
-        row["date"],
-        row["transaction_type"],
-        row["category"],
-        row["amount"],
-        row["payment_mode"],
-        row["location"],
-        row["notes"]
-    )
-    for _, row in final_df.iterrows()
-]
+ledger_columns = (
+    "transaction_id", "user_id", "date", "transaction_type",
+    "category", "amount", "payment_mode", "location", "notes"
+)
+records = (
+    tuple(row) + ((row["transaction_id"],) if has_archive else ())
+    for row in df.select(*ledger_columns).toLocalIterator()
+)
 
-print(f"Executing batch insert for {len(records)} records...")
+print(f"Executing batch insert for {deduplicated_count} records...")
 execute_batch(cursor, insert_query, records, page_size=1000)
 
 

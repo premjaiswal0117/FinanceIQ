@@ -3,10 +3,7 @@ import {
   Lightbulb,
   CheckCircle2,
   AlertCircle,
-  Info,
-  TrendingUp,
-  PieChart,
-  ArrowRight
+  Info
 } from 'lucide-react';
 import { generateInsights } from '../../utils/calculations';
 
@@ -15,13 +12,9 @@ export function FinancialInsights({
   categories,
   monthly,
   loading,
-  isOverview = false
+  currency
 }) {
-  if (loading || !summary) {
-    return null;
-  }
-
-  const insights = generateInsights(summary, categories, monthly, { isOverview });
+  const insights = loading ? [] : generateInsights(summary ?? undefined, categories, monthly, { currency });
 
   const getCardTheme = (type) => {
     switch (type) {
@@ -74,19 +67,21 @@ export function FinancialInsights({
           <Lightbulb size={18} />
         </div>
         <div>
-          <h3 style={{ fontSize: '1.15rem', fontWeight: 700, color: '#ffffff', margin: 0 }}>
-            Automated Financial Intelligence
-          </h3>
-          <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', margin: 0 }}>
-            Algorithmic observations computed directly from live transactional and view data
-          </p>
+          <h2 style={{ fontSize: '1.15rem', fontWeight: 700, color: '#ffffff', margin: 0 }}>
+            Patterns Across Your Recorded History
+          </h2>
         </div>
       </div>
 
+      {insights.length === 0 && (
+        <p role="status" className="insights-history-status">
+          {loading ? 'Loading your recorded history…' : 'No historical insights are available yet.'}
+        </p>
+      )}
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))',
           gap: '1.25rem'
         }}
       >
@@ -97,7 +92,7 @@ export function FinancialInsights({
           return (
             <div
               key={item.id}
-              className="glass-card glass-card-interactive"
+              className="glass-card"
               style={{
                 background: theme.bg,
                 borderColor: theme.border,
@@ -131,19 +126,15 @@ export function FinancialInsights({
                   </span>
                 </div>
 
-                <h4 style={{ fontSize: '0.98rem', fontWeight: 700, color: '#f8fafc', margin: 0 }}>
+                <h3 style={{ fontSize: '0.98rem', fontWeight: 700, color: '#f8fafc', margin: 0 }}>
                   {item.title}
-                </h4>
+                </h3>
 
                 <p style={{ fontSize: '0.82rem', color: '#cbd5e1', lineHeight: 1.55, margin: 0 }}>
                   {item.description}
                 </p>
               </div>
 
-              <div style={{ borderTop: '1px solid rgba(255, 255, 255, 0.06)', paddingTop: '0.6rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                <span>Real-Time Computed</span>
-                <ArrowRight size={13} color="var(--text-muted)" />
-              </div>
             </div>
           );
         })}

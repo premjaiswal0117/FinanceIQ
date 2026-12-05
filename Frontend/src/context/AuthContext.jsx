@@ -1,8 +1,9 @@
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
   loginUser,
   signupUser,
   demoLoginUser,
+  fetchCurrentUser,
   adminDemoLoginUser,
   requestForgotPassword
 } from '../api/financeApi';
@@ -25,6 +26,40 @@ export function AuthProvider({ children }) {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [checkingSession, setCheckingSession] = useState(Boolean(token));
+  const [sessionExpired, setSessionExpired] = useState(false);
+
+  useEffect(() => {
+    const expire = () => {
+      localStorage.removeItem('financeiq_token');
+      localStorage.removeItem('financeiq_user');
+      setToken(null);
+      setUser(null);
+      setSessionExpired(true);
+      setError('Your session expired. Sign in again to continue.');
+    };
+    window.addEventListener('financeiq:session-expired', expire);
+    const restoredToken = localStorage.getItem('financeiq_token');
+    let active = true;
+    if (restoredToken) {
+      fetchCurrentUser().then((profile) => {
+        if (active && restoredToken === localStorage.getItem('financeiq_token')) {
+          localStorage.setItem('financeiq_user', JSON.stringify(profile));
+          setUser(profile);
+        }
+      }).catch(() => {
+        // The API client handles invalid sessions. Connectivity errors remain retryable.
+      }).finally(() => {
+        if (active) setCheckingSession(false);
+      });
+    } else {
+      setCheckingSession(false);
+    }
+    return () => {
+      active = false;
+      window.removeEventListener('financeiq:session-expired', expire);
+    };
+  }, []);
 
   const login = async (email, password) => {
     setLoading(true);
@@ -101,11 +136,11 @@ export function AuthProvider({ children }) {
     }
   };
 
-  const adminDemoLogin = async () => {
+  const adminDemoLogin = async (email, password) => {
     setLoading(true);
     setError(null);
     try {
-      const data = await adminDemoLoginUser();
+      const data = await adminDemoLoginUser(email, password);
       localStorage.setItem('financeiq_token', data.access_token);
       localStorage.setItem('financeiq_user', JSON.stringify(data.user));
       setToken(data.access_token);
@@ -134,6 +169,8 @@ export function AuthProvider({ children }) {
         token,
         isAuthenticated: !!user && !!token,
         isAdmin: user?.role === 'admin',
+        checkingSession,
+        sessionExpired,
         loading,
         error,
         login,
@@ -142,7 +179,10 @@ export function AuthProvider({ children }) {
         adminDemoLogin,
         forgotPassword,
         logout,
-        clearError: () => setError(null)
+        clearError: () => {
+          setError(null);
+          setSessionExpired(false);
+        }
       }}
     >
       {children}

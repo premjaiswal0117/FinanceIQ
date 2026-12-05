@@ -11,12 +11,16 @@ import { CashFlowChart } from './components/charts/CashFlowChart';
 import { CategoryDonutChart } from './components/charts/CategoryDonutChart';
 import { NeedsVsWantsChart } from './components/charts/NeedsVsWantsChart';
 import { FinancialInsights } from './components/insights/FinancialInsights';
+import { MonthComparison } from './components/insights/MonthComparison';
 import { TransactionTable } from './components/transactions/TransactionTable';
+import { TransactionsPage } from './components/transactions/TransactionsPage';
 import { SystemStatusModal } from './components/status/SystemStatusModal';
 import { ErrorBanner } from './components/common/ErrorBanner';
 import { MonthSelector } from './components/common/MonthSelector';
+import { IncomePage } from './components/income/IncomePage';
 import { formatCurrency, formatPercentage } from './utils/formatters';
 import { useFinanceData } from './hooks/useFinanceData';
+import { deleteTransaction, updateTransaction } from './api/financeApi';
 import { Bot, PlusCircle, Upload, Calendar, TrendingDown } from 'lucide-react';
 import { AddTransactionModal } from './components/transactions/AddTransactionModal';
 import { ImportCSVModal } from './components/transactions/ImportCSVModal';
@@ -44,17 +48,6 @@ function UnusualExpensesAlert({ unusualExpenses, anomalyLoading, currency = 'INR
         }}
       >
         <div>
-          <div
-            style={{
-              fontSize: '0.75rem',
-              fontWeight: 700,
-              color: '#f59e0b',
-              textTransform: 'uppercase',
-              letterSpacing: '0.08em'
-            }}
-          >
-            Smart Spending Alert
-          </div>
           <h2
             style={{
               margin: '0.25rem 0 0',
@@ -72,7 +65,7 @@ function UnusualExpensesAlert({ unusualExpenses, anomalyLoading, currency = 'INR
               color: 'var(--text-muted)'
             }}
           >
-            Transactions that stand out from your normal spending pattern
+            Expenses that are much higher than usual for their category.
           </p>
         </div>
 
@@ -111,7 +104,7 @@ function UnusualExpensesAlert({ unusualExpenses, anomalyLoading, currency = 'INR
             fontWeight: 600
           }}
         >
-          No unusual expenses detected. Your recent spending looks consistent.
+          No unusually high expenses found in categories with enough history.
         </div>
       ) : (
         <div style={{ display: 'grid', gap: '0.65rem' }}>
@@ -120,7 +113,7 @@ function UnusualExpensesAlert({ unusualExpenses, anomalyLoading, currency = 'INR
               key={item.transaction_id}
               style={{
                 display: 'grid',
-                gridTemplateColumns: '1fr auto auto',
+                gridTemplateColumns: '1fr auto',
                 gap: '1rem',
                 alignItems: 'center',
                 padding: '0.8rem 0.9rem',
@@ -145,23 +138,8 @@ function UnusualExpensesAlert({ unusualExpenses, anomalyLoading, currency = 'INR
                     marginTop: '0.2rem'
                   }}
                 >
-                  {item.date} · {item.notes || 'Unusual spending detected'}
+                  {item.date} · {item.usual_amount == null ? 'Higher than usual' : `Usual amount: ${formatCurrency(item.usual_amount, currency)}`}
                 </div>
-              </div>
-              <div
-                style={{
-                  color:
-                    item.severity === 'high'
-                      ? '#f87171'
-                      : item.severity === 'medium'
-                        ? '#fbbf24'
-                        : '#a5b4fc',
-                  fontSize: '0.72rem',
-                  fontWeight: 800,
-                  textTransform: 'uppercase'
-                }}
-              >
-                {item.severity}
               </div>
               <div
                 style={{
@@ -181,6 +159,7 @@ function UnusualExpensesAlert({ unusualExpenses, anomalyLoading, currency = 'INR
 
 function DashboardContent() {
   const { user } = useAuth();
+  const readOnly = Boolean(user?.is_demo);
 
   const [currentTab, setCurrentTab] = useState('overview');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
@@ -188,142 +167,69 @@ function DashboardContent() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isAddTransactionOpen, setIsAddTransactionOpen] = useState(false);
   const [isImportCSVOpen, setIsImportCSVOpen] = useState(false);
-  const [expensePrediction, setExpensePrediction] = useState(null);
-  const [predictionLoading, setPredictionLoading] = useState(true);
-  const [unusualExpenses, setUnusualExpenses] = useState(null);
-  const [anomalyLoading, setAnomalyLoading] = useState(true);
-
+  const [editTransaction, setEditTransaction] = useState(null);
+  const [pendingRemoval, setPendingRemoval] = useState(null);
+  const [removing, setRemoving] = useState(false);
+  const [removeError, setRemoveError] = useState('');
+  const [transactionNotice, setTransactionNotice] = useState('');
   const {
     loading,
     refreshing,
+    monthLoading,
+    refreshState,
+    failedSections,
     error,
     currency,
-    setCurrency,
     lastUpdated,
     selectedYear,
     selectedMonth,
     availableMonths,
     monthSummary,
+    monthCategories,
+    monthTransactions,
+    monthTransactionsAvailable,
     summary,
     categories,
     monthly,
     transactions,
     isTransactionsLive,
+    expensePrediction,
+    unusualExpenses,
     systemHealth,
     handleSelectMonth,
+    handleAddTransaction,
+    refreshAfterTransaction,
     refetch
   } = useFinanceData(user);
+
+  const predictionLoading = loading || refreshing;
+  const anomalyLoading = predictionLoading;
 
   const monthNames = [
     'January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December'
   ];
 
-  // Derive effective timeframe (fallback to monthSummary, latest transaction, or current calendar date)
-  const effectiveYear =
-    selectedYear ??
-    monthSummary?.year ??
-    (transactions[0]?.date
-      ? parseInt(transactions[0].date.split('-')[0], 10)
-      : new Date().getFullYear());
+  const forecastMonthLabel = (value) => {
+    const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(value ?? '');
+    return match ? `${monthNames[Number(match[2]) - 1]} ${match[1]}` : '';
+  };
+  const predictionMonthLabel = forecastMonthLabel(expensePrediction?.prediction_month);
+  const historyThroughLabel = forecastMonthLabel(expensePrediction?.history_through_month);
+  const comparisonMonthLabel = forecastMonthLabel(expensePrediction?.comparison_month);
+  const forecastHistoryLabel = expensePrediction?.history_includes_current_month
+    ? `${historyThroughLabel} to date`
+    : historyThroughLabel;
 
-  const effectiveMonth =
-    selectedMonth ??
-    monthSummary?.month ??
-    (transactions[0]?.date
-      ? parseInt(transactions[0].date.split('-')[1], 10)
-      : new Date().getMonth() + 1);
+  const effectiveYear = selectedYear;
+  const effectiveMonth = selectedMonth;
 
   const currentMonthLabel =
     effectiveMonth && effectiveYear
       ? `${monthNames[effectiveMonth - 1]} ${effectiveYear}`
-      : 'Current Month';
+      : 'Selected Month';
 
-  // Transactions for the selected month
-  const monthTransactions = React.useMemo(() => {
-    if (!effectiveYear || !effectiveMonth) return transactions;
-    return transactions.filter((t) => {
-      if (!t.date) return false;
-      if (typeof t.date === 'string') {
-        const parts = t.date.split('-');
-        if (parts.length < 2) return false;
-        const yr = parseInt(parts[0], 10);
-        const mo = parseInt(parts[1], 10);
-        return yr === Number(effectiveYear) && mo === Number(effectiveMonth);
-      }
-      const d = new Date(t.date);
-      return !isNaN(d.getTime()) && d.getFullYear() === Number(effectiveYear) && (d.getMonth() + 1) === Number(effectiveMonth);
-    });
-  }, [transactions, effectiveYear, effectiveMonth]);
-
-  // Category-wise spending for the selected month
-  const monthCategories = React.useMemo(() => {
-    const expenseTx = monthTransactions.filter(
-      (t) => (t.transaction_type || '').toLowerCase() === 'expense'
-    );
-    if (expenseTx.length === 0) return [];
-
-    const map = {};
-    expenseTx.forEach((t) => {
-      const cat = t.category || 'Other';
-      const amt = Math.abs(Number(t.amount) || 0);
-      if (!map[cat]) {
-        map[cat] = { category: cat, total_spending: 0, transaction_count: 0 };
-      }
-      map[cat].total_spending += amt;
-      map[cat].transaction_count += 1;
-    });
-
-    return Object.values(map).sort((a, b) => b.total_spending - a.total_spending);
-  }, [monthTransactions]);
-
-  // Highest spending category for the selected month
-  const highestSpendingCategory = React.useMemo(() => {
-    return monthCategories.length > 0 ? monthCategories[0] : null;
-  }, [monthCategories]);
-
-  // Active month summary (Income, Expenses, Balance, Savings Rate)
-  const activeMonthSummary = React.useMemo(() => {
-    if (
-      monthSummary &&
-      Number(monthSummary.year) === Number(effectiveYear) &&
-      Number(monthSummary.month) === Number(effectiveMonth) &&
-      monthSummary.income !== undefined
-    ) {
-      return monthSummary;
-    }
-    const inc = monthTransactions
-      .filter((t) => (t.transaction_type || '').toLowerCase() === 'income')
-      .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
-    const exp = monthTransactions
-      .filter((t) => (t.transaction_type || '').toLowerCase() === 'expense')
-      .reduce((sum, t) => sum + Math.abs(Number(t.amount) || 0), 0);
-    const bal = inc - exp;
-    const rate = inc > 0 ? Math.max(0, ((inc - exp) / inc) * 100) : 0;
-    return {
-      year: Number(effectiveYear),
-      month: Number(effectiveMonth),
-      income: inc,
-      expenses: exp,
-      balance: bal,
-      savings_rate: Math.round(rate * 10) / 10,
-      transaction_count: monthTransactions.length
-    };
-  }, [monthSummary, monthTransactions, effectiveYear, effectiveMonth]);
-
-  const topCategory =
-    categories && categories.length > 0
-      ? [...categories].sort(
-          (a, b) => (b.total_spending || 0) - (a.total_spending || 0)
-        )[0]
-      : null;
-
-  const expenseTxns = transactions.filter(
-    (t) => (t.transaction_type || '').toLowerCase() === 'expense'
-  );
-  const incomeTxns = transactions.filter(
-    (t) => (t.transaction_type || '').toLowerCase() === 'income'
-  );
+  const highestSpendingCategory = monthCategories[0];
 
   const avgMonthlyExpense =
     monthly && monthly.length > 0
@@ -343,320 +249,38 @@ function DashboardContent() {
 
 
 
-  useEffect(() => {
-    const getAccessToken = () => {
-      const knownKeys = [
-        'financeiq_access_token',
-        'financeiq_token',
-        'access_token',
-        'token'
-      ];
-
-      for (const key of knownKeys) {
-        const value = localStorage.getItem(key);
-        if (value) {
-          try {
-            const parsed = JSON.parse(value);
-            if (parsed?.access_token) return parsed.access_token;
-            if (parsed?.token) return parsed.token;
-          } catch {
-            return value;
-          }
-        }
-      }
-
-      for (let i = 0; i < localStorage.length; i += 1) {
-        const key = localStorage.key(i);
-        const value = key ? localStorage.getItem(key) : null;
-
-        if (!value) continue;
-
-        if (value.startsWith('eyJ') && value.split('.').length === 3) {
-          return value;
-        }
-
-        try {
-          const parsed = JSON.parse(value);
-          if (parsed?.access_token) return parsed.access_token;
-          if (parsed?.token) return parsed.token;
-        } catch {
-          // Ignore non-JSON values.
-        }
-      }
-
-      return null;
-    };
-
-    const loadPrediction = async () => {
-      try {
-        setPredictionLoading(true);
-        const token = getAccessToken();
-
-        const headers = {};
-        if (token) {
-          headers.Authorization = `Bearer ${token}`;
-        }
-
-        const response = await fetch(
-          '/api/analytics/expense-prediction',
-          { headers }
-        );
-
-        const data = await response.json();
-
-        if (!response.ok) {
-          throw new Error(data?.detail || 'Prediction unavailable');
-        }
-
-        setExpensePrediction(data);
-      } catch (error) {
-        console.error('Expense prediction failed:', error);
-        setExpensePrediction({
-          status: 'error',
-          message: 'Prediction is currently unavailable.'
-        });
-      } finally {
-        setPredictionLoading(false);
-      }
-    };
-
-    const loadUnusualExpenses = async () => {
-      try {
-        setAnomalyLoading(true);
-        const token = getAccessToken();
-        const headers = {};
-        if (token) headers.Authorization = `Bearer ${token}`;
-
-        const response = await fetch(
-          '/api/analytics/unusual-expenses',
-          { headers }
-        );
-        const data = await response.json();
-
-        if (!response.ok) {
-          throw new Error(data?.detail || 'Unusual expense detection unavailable');
-        }
-
-        setUnusualExpenses(data);
-      } catch (error) {
-        console.error('Unusual expense detection failed:', error);
-        setUnusualExpenses({
-          status: 'error',
-          message: 'Unusual expense detection is currently unavailable.',
-          unusual_expenses: []
-        });
-      } finally {
-        setAnomalyLoading(false);
-      }
-    };
-
-    loadPrediction();
-    loadUnusualExpenses();
-  }, [user]);
-
-  const handleToggleCurrency = () => {
-    setCurrency((prev) => (prev === 'INR' ? 'USD' : 'INR'));
+  const saveTransaction = async (fields) => {
+    if (editTransaction) {
+      await updateTransaction(editTransaction.transaction_id, fields);
+      await refreshAfterTransaction();
+    } else {
+      await handleAddTransaction(fields);
+    }
+    setTransactionNotice(editTransaction ? 'Transaction updated.' : 'Transaction recorded.');
   };
 
-  const handleAddTransaction = async (transaction) => {
-    const getAccessToken = () => {
-      const knownKeys = [
-        'financeiq_access_token',
-        'financeiq_token',
-        'access_token',
-        'token'
-      ];
-
-      for (const key of knownKeys) {
-        const value = localStorage.getItem(key);
-        if (value) {
-          try {
-            const parsed = JSON.parse(value);
-            if (parsed?.access_token) return parsed.access_token;
-            if (parsed?.token) return parsed.token;
-          } catch {
-            return value;
-          }
-        }
-      }
-
-      for (let i = 0; i < localStorage.length; i += 1) {
-        const key = localStorage.key(i);
-        const value = key ? localStorage.getItem(key) : null;
-
-        if (!value) continue;
-
-        if (value.startsWith('eyJ') && value.split('.').length === 3) {
-          return value;
-        }
-
-        try {
-          const parsed = JSON.parse(value);
-          if (parsed?.access_token) return parsed.access_token;
-          if (parsed?.token) return parsed.token;
-        } catch {
-          // Ignore non-JSON localStorage values.
-        }
-      }
-
-      return null;
-    };
-
-    const token = getAccessToken();
-
-    if (!token) {
-      throw new Error('Your login session has expired. Please sign in again.');
+  const transactionActions = {
+    onEdit: setEditTransaction,
+    onDelete: (transaction) => {
+      setRemoveError('');
+      setPendingRemoval(transaction);
     }
+  };
 
-    const response = await fetch('/api/transactions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify(transaction)
-    });
-
-    let data = null;
-
+  const confirmRemoval = async () => {
+    if (!pendingRemoval || removing) return;
+    setRemoving(true);
+    setRemoveError('');
     try {
-      data = await response.json();
-    } catch {
-      // Backend may return an empty/non-JSON response.
+      await deleteTransaction(pendingRemoval.transaction_id);
+      setPendingRemoval(null);
+      setTransactionNotice('Transaction removed from your ledger.');
+      await refreshAfterTransaction();
+    } catch (err) {
+      setRemoveError(err.message || 'Could not remove the transaction.');
+    } finally {
+      setRemoving(false);
     }
-
-    if (!response.ok) {
-      throw new Error(
-        data?.detail ||
-        data?.message ||
-        'Failed to record the transaction.'
-      );
-    }
-
-    await refetch();
-  };
-
-  const handleImportCSV = async (rows) => {
-    const getAccessToken = () => {
-      const knownKeys = [
-        'financeiq_access_token',
-        'financeiq_token',
-        'access_token',
-        'token'
-      ];
-
-      for (const key of knownKeys) {
-        const value = localStorage.getItem(key);
-        if (value) {
-          try {
-            const parsed = JSON.parse(value);
-            if (parsed?.access_token) return parsed.access_token;
-            if (parsed?.token) return parsed.token;
-          } catch {
-            return value;
-          }
-        }
-      }
-
-      for (let i = 0; i < localStorage.length; i += 1) {
-        const key = localStorage.key(i);
-        const value = key ? localStorage.getItem(key) : null;
-
-        if (!value) continue;
-
-        if (value.startsWith('eyJ') && value.split('.').length === 3) {
-          return value;
-        }
-
-        try {
-          const parsed = JSON.parse(value);
-          if (parsed?.access_token) return parsed.access_token;
-          if (parsed?.token) return parsed.token;
-        } catch {
-          // Ignore non-JSON values.
-        }
-      }
-
-      return null;
-    };
-
-    const token = getAccessToken();
-
-    if (!token) {
-      throw new Error('Your login session has expired. Please sign in again.');
-    }
-
-    let imported = 0;
-    let failed = 0;
-    const errors = [];
-
-    // Keep requests in small batches so a large CSV does not overwhelm the API.
-    const batchSize = 8;
-
-    for (let start = 0; start < rows.length; start += batchSize) {
-      const batch = rows.slice(start, start + batchSize);
-
-      const results = await Promise.all(
-        batch.map(async (transaction, batchIndex) => {
-          try {
-            const response = await fetch('/api/transactions', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${token}`
-              },
-              body: JSON.stringify(transaction)
-            });
-
-            let data = null;
-
-            try {
-              data = await response.json();
-            } catch {
-              // Ignore non-JSON responses.
-            }
-
-            if (!response.ok) {
-              throw new Error(
-                data?.detail ||
-                data?.message ||
-                `HTTP ${response.status}`
-              );
-            }
-
-            return {
-              ok: true,
-              row: start + batchIndex + 2
-            };
-          } catch (error) {
-            return {
-              ok: false,
-              row: start + batchIndex + 2,
-              error: error?.message || 'Import failed'
-            };
-          }
-        })
-      );
-
-      results.forEach((result) => {
-        if (result.ok) {
-          imported += 1;
-        } else {
-          failed += 1;
-          if (errors.length < 8) {
-            errors.push(`Row ${result.row}: ${result.error}`);
-          }
-        }
-      });
-    }
-
-    await refetch();
-
-    return {
-      imported,
-      failed,
-      errors
-    };
   };
 
   return (
@@ -677,8 +301,6 @@ function DashboardContent() {
           systemHealth={systemHealth}
           onRefresh={refetch}
           isRefreshing={refreshing}
-          currency={currency}
-          onToggleCurrency={handleToggleCurrency}
           onOpenStatusModal={() => setIsStatusModalOpen(true)}
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
@@ -713,7 +335,8 @@ function DashboardContent() {
 
             <button
               type="button"
-              className="btn-primary"
+              className="btn-gradient"
+              disabled={readOnly}
               onClick={() => setIsAddTransactionOpen(true)}
               style={{
                 display: 'inline-flex',
@@ -730,11 +353,22 @@ function DashboardContent() {
             </button>
           </div>
 
+          {readOnly && <p className="demo-notice">Read-only demo. Sign in to your own account to add or edit records.</p>}
+          {(refreshState === 'loading' || refreshState === 'refreshing') && (
+            <p role="status">{loading ? 'Loading dashboard data…' : 'Refreshing dashboard data…'}</p>
+          )}
+          {transactionNotice && (
+            <div className="transaction-notice">
+              <span role="status">{transactionNotice}</span>
+              <button type="button" className="btn-ghost" onClick={() => setTransactionNotice('')}>Dismiss</button>
+            </div>
+          )}
           {error && (
             <ErrorBanner
               message={error}
               onRetry={refetch}
-              isRefreshing={refreshing}
+              isRefreshing={loading || refreshing || monthLoading}
+              partial={refreshState !== 'failed'}
             />
           )}
 
@@ -742,15 +376,15 @@ function DashboardContent() {
           {currentTab === 'overview' && (
             <>
               <Hero
-                summary={activeMonthSummary}
+                summary={monthSummary}
+                loading={loading || monthLoading || refreshing}
                 currency={currency}
-                categories={monthCategories.length > 0 ? monthCategories : categories}
                 lastUpdated={lastUpdated}
               />
 
               {/* Interactive Month Selector Bar */}
               <div
-                className="glass-card"
+                className="glass-card period-toolbar"
                 style={{
                   display: 'flex',
                   justifyContent: 'space-between',
@@ -792,14 +426,15 @@ function DashboardContent() {
                   selectedMonth={effectiveMonth}
                   onSelectMonth={handleSelectMonth}
                   availableMonths={availableMonths}
+                  disabled={loading || refreshing}
                 />
               </div>
 
-              {/* KPI Cards: This Month's Income, Expenses, Balance, Savings Rate */}
               <KPIGrid
-                summary={activeMonthSummary}
+                summary={monthSummary}
+                monthLabel={currentMonthLabel}
                 currency={currency}
-                loading={loading}
+                loading={loading || refreshing || monthLoading}
               />
 
               {/* Highest Spending Category Highlight for Selected Month */}
@@ -848,8 +483,8 @@ function DashboardContent() {
                       {formatCurrency(highestSpendingCategory.total_spending, currency)}
                     </div>
                     <div style={{ fontSize: '0.76rem', color: '#94a3b8', marginTop: '2px' }}>
-                      {activeMonthSummary.expenses > 0
-                        ? `${((highestSpendingCategory.total_spending / activeMonthSummary.expenses) * 100).toFixed(1)}% of this month's expenses`
+                      {monthSummary?.expenses > 0
+                        ? `${((highestSpendingCategory.total_spending / monthSummary.expenses) * 100).toFixed(1)}% of this month's expenses`
                         : `${highestSpendingCategory.transaction_count} transactions`}
                     </div>
                   </div>
@@ -894,7 +529,7 @@ function DashboardContent() {
                         color: '#ffffff'
                       }}
                     >
-                      Next Month Expense Prediction
+                      {predictionMonthLabel ? `Expense forecast for ${predictionMonthLabel}` : 'Expense forecast'}
                     </h2>
                     <p
                       style={{
@@ -903,7 +538,10 @@ function DashboardContent() {
                         color: 'var(--text-muted)'
                       }}
                     >
-                      Estimated from your historical spending patterns
+                      {expensePrediction?.method === 'previous_month_baseline'
+                        ? 'Baseline estimate using your latest recorded expense month'
+                        : 'Estimated from your historical spending patterns'}
+                      {forecastHistoryLabel && ` · Expense history through ${forecastHistoryLabel}`}
                     </p>
                   </div>
 
@@ -937,30 +575,12 @@ function DashboardContent() {
                             maximumFractionDigits: 0
                           })}
                         </div>
-                        <div
-                          style={{
-                            fontSize: '0.8rem',
-                            color:
-                              Number(
-                                expensePrediction.spending_change_percent || 0
-                              ) <= 0
-                                ? '#4ade80'
-                                : '#f87171',
-                            fontWeight: 700
-                          }}
-                        >
-                          {Number(
-                            expensePrediction.spending_change_percent || 0
-                          ) > 0
-                            ? '↑'
-                            : '↓'}{' '}
-                          {Math.abs(
-                            Number(
-                              expensePrediction.spending_change_percent || 0
-                            )
-                          ).toFixed(1)}
-                          % vs previous month
-                        </div>
+                        {comparisonMonthLabel && (
+                          <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                            Recorded spending: {forecastHistoryLabel} vs {comparisonMonthLabel}{' '}
+                            ({formatPercentage(expensePrediction.spending_change_percent)})
+                          </div>
+                        )}
                       </>
                     ) : (
                       <div
@@ -1003,7 +623,7 @@ function DashboardContent() {
                           color: '#ffffff'
                         }}
                       >
-                        {expensePrediction.prediction_month}
+                        {predictionMonthLabel}
                       </div>
                     </div>
 
@@ -1014,7 +634,7 @@ function DashboardContent() {
                           color: 'var(--text-muted)'
                         }}
                       >
-                        3-Month Average
+                        Average of Up to 3 Recorded Months
                       </div>
                       <div
                         style={{
@@ -1038,7 +658,7 @@ function DashboardContent() {
                           color: 'var(--text-muted)'
                         }}
                       >
-                        Previous Month
+                        Latest Recorded Expenses
                       </div>
                       <div
                         style={{
@@ -1058,33 +678,10 @@ function DashboardContent() {
                 )}
               </div>
 
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns:
-                    'repeat(auto-fit, minmax(460px, 1fr))',
-                  gap: '1.5rem',
-                  marginBottom: '2rem'
-                }}
-              >
-                <CashFlowChart
-                  monthlyData={monthly}
-                  currency={currency}
-                  loading={loading}
-                />
-
-                <CategoryDonutChart
-                  categories={monthCategories}
-                  currency={currency}
-                  loading={loading}
-                  subtitle={`Spending distribution for ${currentMonthLabel}`}
-                />
-              </div>
-
               <TransactionTable
                 transactions={monthTransactions}
                 currency={currency}
-                loading={loading}
+                loading={loading || monthLoading}
                 isLive={isTransactionsLive}
                 searchQuery={searchQuery}
                 title={`${currentMonthLabel} Transactions`}
@@ -1095,175 +692,32 @@ function DashboardContent() {
 
           {/* TRANSACTIONS */}
           {currentTab === 'transactions' && (
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '1.5rem'
-              }}
-            >
-              <div
-                className="glass-card"
-                style={{
-                  padding: '1.5rem',
-                  marginBottom: '1.5rem'
+            <div className="transactions-page">
+              <TransactionsPage
+                monthLabel={currentMonthLabel}
+                monthPicker={{
+                  selectedYear: effectiveYear,
+                  selectedMonth: effectiveMonth,
+                  onSelectMonth: handleSelectMonth,
+                  availableMonths,
+                  disabled: loading || refreshing
                 }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: '1rem',
-                    marginBottom: '1rem'
-                  }}
-                >
-                  <div>
-                    <div style={{
-                      fontSize: '0.75rem',
-                      fontWeight: 700,
-                      color: '#f59e0b',
-                      textTransform: 'uppercase',
-                      letterSpacing: '0.08em'
-                    }}>
-                      Smart Spending Alert
-                    </div>
-                    <h2 style={{
-                      margin: '0.25rem 0 0',
-                      fontSize: '1.3rem',
-                      fontWeight: 800,
-                      color: '#ffffff'
-                    }}>
-                      Unusual Expenses
-                    </h2>
-                    <p style={{
-                      margin: '0.35rem 0 0',
-                      fontSize: '0.82rem',
-                      color: 'var(--text-muted)'
-                    }}>
-                      Transactions that stand out from your normal spending pattern
-                    </p>
-                  </div>
-
-                  {!anomalyLoading && unusualExpenses?.status === 'success' && (
-                    <div style={{
-                      padding: '0.45rem 0.75rem',
-                      borderRadius: '999px',
-                      background: 'rgba(245, 158, 11, 0.12)',
-                      color: '#fbbf24',
-                      fontSize: '0.78rem',
-                      fontWeight: 800
-                    }}>
-                      {unusualExpenses.detected_count || 0} detected
-                    </div>
-                  )}
-                </div>
-
-                {anomalyLoading ? (
-                  <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>
-                    Analyzing your expenses...
-                  </div>
-                ) : unusualExpenses?.status !== 'success' ? (
-                  <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>
-                    {unusualExpenses?.message || 'Detection unavailable'}
-                  </div>
-                ) : unusualExpenses.unusual_expenses?.length === 0 ? (
-                  <div style={{
-                    padding: '1rem',
-                    borderRadius: '10px',
-                    background: 'rgba(34, 197, 94, 0.08)',
-                    color: '#86efac',
-                    fontSize: '0.9rem',
-                    fontWeight: 600
-                  }}>
-                    No unusual expenses detected. Your recent spending looks consistent.
-                  </div>
-                ) : (
-                  <div style={{ display: 'grid', gap: '0.65rem' }}>
-                    {unusualExpenses.unusual_expenses.slice(0, 5).map((item) => (
-                      <div
-                        key={item.transaction_id}
-                        style={{
-                          display: 'grid',
-                          gridTemplateColumns: '1fr auto auto',
-                          gap: '1rem',
-                          alignItems: 'center',
-                          padding: '0.8rem 0.9rem',
-                          border: '1px solid var(--border-subtle)',
-                          borderRadius: '10px'
-                        }}
-                      >
-                        <div>
-                          <div style={{
-                            color: '#ffffff',
-                            fontWeight: 700,
-                            fontSize: '0.9rem'
-                          }}>
-                            {item.category || 'Expense'}
-                          </div>
-                          <div style={{
-                            color: 'var(--text-muted)',
-                            fontSize: '0.75rem',
-                            marginTop: '0.2rem'
-                          }}>
-                            {item.date} · {item.notes || 'Unusual spending detected'}
-                          </div>
-                        </div>
-                        <div style={{
-                          color: item.severity === 'high'
-                            ? '#f87171'
-                            : item.severity === 'medium'
-                              ? '#fbbf24'
-                              : '#a5b4fc',
-                          fontSize: '0.72rem',
-                          fontWeight: 800,
-                          textTransform: 'uppercase'
-                        }}>
-                          {item.severity}
-                        </div>
-                        <div style={{
-                          color: '#ffffff',
-                          fontWeight: 800
-                        }}>
-                          ₹{Number(item.amount || 0).toLocaleString('en-IN', {
-                            maximumFractionDigits: 0
-                          })}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <h1
-                  style={{
-                    fontSize: '1.75rem',
-                    fontWeight: 800,
-                    color: '#ffffff',
-                    margin: 0
-                  }}
-                >
-                  Personal Transactions
-                </h1>
-
-                <p
-                  style={{
-                    fontSize: '0.85rem',
-                    color: 'var(--text-muted)',
-                    marginTop: '0.25rem'
-                  }}
-                >
-                  Your personal financial transaction history
-                </p>
-              </div>
-
-              <TransactionTable
-                transactions={transactions}
+                monthSummary={failedSections.includes('monthSummary') ? null : monthSummary}
+                monthTransactions={monthTransactions}
+                monthAvailable={monthTransactionsAvailable}
+                recentTransactions={transactions}
+                recentAvailable={isTransactionsLive}
+                loading={loading || refreshing}
+                monthLoading={monthLoading}
                 currency={currency}
-                loading={loading}
-                isLive={isTransactionsLive}
                 searchQuery={searchQuery}
+                onSearchChange={setSearchQuery}
+                transactionActions={readOnly ? undefined : transactionActions}
+              />
+              <UnusualExpensesAlert
+                unusualExpenses={failedSections.includes('unusualExpenses') ? null : unusualExpenses}
+                anomalyLoading={anomalyLoading}
+                currency={currency}
               />
             </div>
           )}
@@ -1302,7 +756,7 @@ function DashboardContent() {
 
               {/* Timeframe Selector Bar for Expenses */}
               <div
-                className="glass-card"
+                className="glass-card period-toolbar"
                 style={{
                   display: 'flex',
                   justifyContent: 'space-between',
@@ -1343,6 +797,7 @@ function DashboardContent() {
                   selectedMonth={effectiveMonth}
                   onSelectMonth={handleSelectMonth}
                   availableMonths={availableMonths}
+                  disabled={loading || refreshing}
                 />
               </div>
 
@@ -1350,16 +805,16 @@ function DashboardContent() {
               <NeedsVsWantsChart
                 transactions={monthTransactions}
                 currency={currency}
-                loading={loading}
+                loading={loading || monthLoading}
                 currentMonthLabel={currentMonthLabel}
-                monthlyIncome={activeMonthSummary.income}
+                monthlyIncome={monthSummary?.income ?? 0}
                 userId={user?.id || user?.user_id}
               />
 
               <CategoryDonutChart
                 categories={monthCategories}
                 currency={currency}
-                loading={loading}
+                loading={loading || monthLoading}
                 title="Spending Breakdown by Category"
                 subtitle={`Distribution of expenses for ${currentMonthLabel}`}
               />
@@ -1371,7 +826,7 @@ function DashboardContent() {
                     'expense'
                 )}
                 currency={currency}
-                loading={loading}
+                loading={loading || monthLoading}
                 isLive={isTransactionsLive}
                 searchQuery={searchQuery}
                 title={`${currentMonthLabel} Expenses`}
@@ -1382,54 +837,21 @@ function DashboardContent() {
 
           {/* INCOME */}
           {currentTab === 'income' && (
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '1.5rem'
+            <IncomePage
+              monthLabel={currentMonthLabel}
+              monthPicker={{
+                selectedYear: effectiveYear,
+                selectedMonth: effectiveMonth,
+                onSelectMonth: handleSelectMonth,
+                availableMonths,
+                disabled: loading || refreshing
               }}
-            >
-              <div>
-                <h1
-                  style={{
-                    fontSize: '1.75rem',
-                    fontWeight: 800,
-                    color: '#ffffff',
-                    margin: 0
-                  }}
-                >
-                  Income Analytics
-                </h1>
-
-                <p
-                  style={{
-                    fontSize: '0.85rem',
-                    color: 'var(--text-muted)',
-                    marginTop: '0.25rem'
-                  }}
-                >
-                  Track your personal income and earnings
-                </p>
-              </div>
-
-              <CashFlowChart
-                monthlyData={monthly}
-                currency={currency}
-                loading={loading}
-              />
-
-              <TransactionTable
-                transactions={transactions.filter(
-                  (t) =>
-                    (t.transaction_type || '').toLowerCase() ===
-                    'income'
-                )}
-                currency={currency}
-                loading={loading}
-                isLive={isTransactionsLive}
-                searchQuery={searchQuery}
-              />
-            </div>
+              transactions={monthTransactions}
+              available={monthTransactionsAvailable}
+              loading={loading || monthLoading || refreshing}
+              currency={currency}
+              searchQuery={searchQuery}
+            />
           )}
 
           {/* ANALYTICS */}
@@ -1468,7 +890,7 @@ function DashboardContent() {
                 style={{
                   display: 'grid',
                   gridTemplateColumns:
-                    'repeat(auto-fit, minmax(460px, 1fr))',
+                    'repeat(auto-fit, minmax(min(100%, 460px), 1fr))',
                   gap: '1.5rem'
                 }}
               >
@@ -1482,6 +904,8 @@ function DashboardContent() {
                   categories={categories}
                   currency={currency}
                   loading={loading}
+                  title="All-Time Spending by Category"
+                  subtitle="Expense distribution across all recorded months"
                 />
               </div>
             </div>
@@ -1489,41 +913,32 @@ function DashboardContent() {
 
           {/* INSIGHTS */}
           {currentTab === 'insights' && (
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '1.5rem'
-              }}
-            >
-              <div>
-                <h1
-                  style={{
-                    fontSize: '1.75rem',
-                    fontWeight: 800,
-                    color: '#ffffff',
-                    margin: 0
-                  }}
-                >
-                  Financial Insights
-                </h1>
-
-                <p
-                  style={{
-                    fontSize: '0.85rem',
-                    color: 'var(--text-muted)',
-                    marginTop: '0.25rem'
-                  }}
-                >
-                  Personalized insights generated from your financial data
-                </p>
+            <div className="insights-page">
+              <div className="glass-card period-toolbar insights-toolbar">
+                <h1>Financial Insights</h1>
+                <MonthSelector
+                  selectedYear={effectiveYear}
+                  selectedMonth={effectiveMonth}
+                  onSelectMonth={handleSelectMonth}
+                  availableMonths={availableMonths}
+                  disabled={loading || refreshing}
+                />
               </div>
 
+              <MonthComparison
+                monthLabel={currentMonthLabel}
+                summary={failedSections.includes('monthSummary') ? null : monthSummary}
+                monthly={failedSections.includes('monthly') ? null : monthly}
+                loading={loading || refreshing || monthLoading}
+                currency={currency}
+              />
+
               <FinancialInsights
-                summary={summary}
-                categories={categories}
-                monthly={monthly}
-                loading={loading}
+                summary={failedSections.includes('summary') ? null : summary}
+                categories={failedSections.includes('categories') ? undefined : categories}
+                monthly={failedSections.includes('monthly') ? undefined : monthly}
+                loading={loading || refreshing}
+                currency={currency}
               />
             </div>
           )}
@@ -1531,6 +946,7 @@ function DashboardContent() {
           {/* GOALS */}
           {currentTab === 'goals' && (
             <GoalTracker
+              readOnly={readOnly}
               currency={currency}
               onGoalsChanged={refetch}
               monthly={monthly}
@@ -1700,20 +1116,9 @@ function DashboardContent() {
                         color: 'var(--text-muted)'
                       }}
                     >
-                      Currently:{' '}
-                      {currency === 'INR'
-                        ? 'Indian Rupee (₹ INR)'
-                        : 'US Dollar ($ USD)'}
+                      Indian Rupee (INR)
                     </div>
                   </div>
-
-                  <button
-                    onClick={handleToggleCurrency}
-                    className="btn-secondary"
-                  >
-                    Switch to{' '}
-                    {currency === 'INR' ? 'USD ($)' : 'INR (₹)'}
-                  </button>
                 </div>
 
                 <div
@@ -1769,17 +1174,41 @@ function DashboardContent() {
         isRefreshing={refreshing}
       />
 
-      <AddTransactionModal
-        isOpen={isAddTransactionOpen}
-        onClose={() => setIsAddTransactionOpen(false)}
-        onAddTransaction={handleAddTransaction}
-        currency={currency}
-      />
+      {(isAddTransactionOpen || editTransaction) && (
+        <AddTransactionModal
+          key={editTransaction?.transaction_id ?? 'new'}
+          transaction={editTransaction}
+          onClose={() => {
+            setIsAddTransactionOpen(false);
+            setEditTransaction(null);
+          }}
+          onAddTransaction={saveTransaction}
+          currency={currency}
+        />
+      )}
+
+      {pendingRemoval && (
+        <div className="transaction-dialog-overlay">
+          <section className="glass-card transaction-dialog" role="dialog" aria-modal="true" aria-labelledby="remove-title"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !removing) setPendingRemoval(null);
+            }}>
+            <h2 id="remove-title">Remove transaction?</h2>
+            <p>{pendingRemoval.category} · {formatCurrency(pendingRemoval.amount, currency)} · {pendingRemoval.date}</p>
+            {removeError && <p role="alert">{removeError}</p>}
+            <div className="transaction-dialog-actions">
+              <button type="button" className="btn-secondary" autoFocus disabled={removing} onClick={() => setPendingRemoval(null)}>Cancel</button>
+              <button type="button" className="btn-danger" disabled={removing} onClick={confirmRemoval}>{removing ? 'Removing…' : 'Remove transaction'}</button>
+            </div>
+          </section>
+        </div>
+      )}
 
       <ImportCSVModal
         isOpen={isImportCSVOpen}
+        readOnly={readOnly}
         onClose={() => setIsImportCSVOpen(false)}
-        onImport={handleImportCSV}
+        onImportSuccess={refreshAfterTransaction}
       />
 
       <FloatingAIAssistant
@@ -1817,8 +1246,18 @@ function AppGate({
   authTab,
   setAuthTab
 }) {
-  const { user, isAuthenticated } = useAuth();
+  const { user, isAuthenticated, checkingSession, sessionExpired } = useAuth();
   const [previewUserMode, setPreviewUserMode] = useState(false);
+
+  useEffect(() => {
+    if (sessionExpired) {
+      setPreviewUserMode(false);
+      setAuthTab('login');
+      setShowAuth(true);
+    }
+  }, [sessionExpired, setAuthTab, setShowAuth]);
+
+  if (checkingSession) return <p className="session-status" role="status">Checking your session…</p>;
 
   if (isAuthenticated) {
     if (user?.role === 'admin' && !previewUserMode) {
@@ -1827,7 +1266,6 @@ function AppGate({
           <AdminDashboard
             onPreviewUserDashboard={() => setPreviewUserMode(true)}
           />
-          <FloatingAIAssistant user={user} />
         </div>
       );
     }

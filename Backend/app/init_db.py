@@ -2,9 +2,9 @@
 """
 Database Schema Initialization for FinanceIQ.
 
-Creates users and goals tables safely.
+Creates the application tables independently of ETL.
 Optionally seeds development accounts using environment variables.
-Never modifies or truncates the transactions table.
+Preserves existing transaction rows.
 """
 
 import os
@@ -12,6 +12,42 @@ import os
 from sqlalchemy import text
 from .database import engine
 from .auth import hash_password
+
+
+_TEXT = {"character varying", "text", "character"}
+_INTEGER = {"smallint", "integer", "bigint"}
+_NUMBER = {"numeric", "real", "double precision"} | _INTEGER
+_TIMESTAMP = {"timestamp with time zone", "timestamp without time zone"}
+_REQUIRED_COLUMNS = {
+    "users": {
+        "id": _INTEGER, "user_id": _TEXT, "email": _TEXT, "hashed_password": _TEXT,
+        "salt": _TEXT, "full_name": _TEXT, "role": _TEXT, "created_at": _TIMESTAMP,
+    },
+    "goals": {
+        "goal_id": _TEXT, "user_id": _TEXT, "name": _TEXT, "target_amount": _NUMBER,
+        "current_saved": _NUMBER, "target_date": {"date"}, "initial_monthly_target": _NUMBER,
+        "created_at": _TIMESTAMP, "updated_at": _TIMESTAMP,
+    },
+    "transactions": {
+        "transaction_id": _TEXT, "user_id": _TEXT, "date": {"date"},
+        "transaction_type": _TEXT, "category": _TEXT, "amount": _NUMBER,
+        "payment_mode": _TEXT, "location": _TEXT, "notes": _TEXT,
+    },
+    "archived_transactions": {
+        "transaction_id": _TEXT, "user_id": _TEXT, "record": {"jsonb"},
+    },
+}
+
+
+def schema_is_compatible(db):
+    # Zero-row subqueries check column access and types without scanning transaction data.
+    columns = [
+        (f"pg_typeof((SELECT {name} FROM {table} LIMIT 0))::text", allowed)
+        for table, required in _REQUIRED_COLUMNS.items()
+        for name, allowed in required.items()
+    ]
+    types = db.execute(text("SELECT " + ", ".join(expr for expr, _ in columns))).one()
+    return all(actual in allowed for actual, (_, allowed) in zip(types, columns))
 
 
 def init_database():
@@ -58,8 +94,44 @@ def init_database():
         """))
 
         print("Goals table verified/created.")
+        connection.execute(text("""
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_constraint
+                    WHERE conname = 'goals_owner_fk' AND conrelid = 'goals'::regclass
+                ) THEN
+                    ALTER TABLE goals ADD CONSTRAINT goals_owner_fk
+                        FOREIGN KEY (user_id) REFERENCES users (user_id) NOT VALID;
+                END IF;
+            END $$;
+        """))
 
-        # 3. Load optional accounts from environment variables
+        connection.execute(text("""
+            CREATE TABLE IF NOT EXISTS transactions (
+                transaction_id VARCHAR(50) PRIMARY KEY,
+                user_id VARCHAR(50),
+                date DATE,
+                transaction_type VARCHAR(20),
+                category VARCHAR(100),
+                amount NUMERIC,
+                payment_mode VARCHAR(50),
+                location VARCHAR(100),
+                notes TEXT
+            );
+        """))
+
+        connection.execute(text("""
+            CREATE TABLE IF NOT EXISTS archived_transactions (
+                transaction_id VARCHAR(50) PRIMARY KEY,
+                user_id VARCHAR(50) NOT NULL REFERENCES users (user_id),
+                record JSONB NOT NULL,
+                archived_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """))
+
+    # Commit schema creation before optional development account seeding.
+    with engine.begin() as connection:
         account_configs = [
             {
                 "user_id": "ADMIN01",
@@ -141,18 +213,6 @@ def init_database():
             )
 
             print(f"Configured account created: {email}")
-
-        # 4. Verify transactions table without modifying it
-        count_res = connection.execute(
-            text("SELECT COUNT(*) FROM transactions")
-        )
-        total_txns = count_res.scalar()
-
-        print(
-            f"Verified: transactions table remains intact "
-            f"with {total_txns} records."
-        )
-
 
 if __name__ == "__main__":
     init_database()

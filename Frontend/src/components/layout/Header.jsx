@@ -11,8 +11,6 @@ export function Header({
   systemHealth,
   onRefresh,
   isRefreshing,
-  currency,
-  onToggleCurrency,
   onOpenStatusModal,
   searchQuery,
   onSearchChange
@@ -148,26 +146,9 @@ export function Header({
           gap: '0.85rem'
         }}
       >
-        {/* Currency Switcher */}
-        <button
-          onClick={onToggleCurrency}
-          className="btn-secondary"
-          style={{
-            padding: '0.45rem 0.85rem',
-            borderRadius: 'var(--radius-full)',
-            fontSize: '0.8rem',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.45rem'
-          }}
-          title="Toggle Currency Display (INR / USD)"
-        >
-          <Coins size={15} color="#818cf8" />
-
-          <span style={{ fontWeight: 600 }}>
-            {currency === 'INR' ? '₹ INR' : '$ USD'}
-          </span>
-        </button>
+        <span className="dashboard-currency" title="Ledger values are in Indian Rupees">
+          <Coins size={15} aria-hidden="true" /> INR
+        </span>
 
         {/* Refresh Button */}
         <button

@@ -3,10 +3,9 @@ import { TrendingUp, TrendingDown, Wallet, PiggyBank } from 'lucide-react';
 import { StatCard } from './StatCard';
 import { StatCardSkeleton } from '../common/Skeleton';
 import { formatCurrency, formatPercentage } from '../../utils/formatters';
-import { calculateSavingsRate } from '../../utils/calculations';
 
-export function KPIGrid({ summary, currency, loading }) {
-  if (loading || !summary) {
+export function KPIGrid({ summary, monthLabel, currency, loading }) {
+  if (loading) {
     return (
       <div
         style={{
@@ -24,19 +23,10 @@ export function KPIGrid({ summary, currency, loading }) {
     );
   }
 
-  const income = summary.income !== undefined ? summary.income : (summary.total_income || 0);
-  const expense = summary.expenses !== undefined ? summary.expenses : (summary.total_expense || 0);
+  if (!summary) return <p role="status">{monthLabel} summary is unavailable.</p>;
 
-  const balance =
-    summary.balance !== undefined
-      ? summary.balance
-      : (summary.net_balance !== undefined
-        ? summary.net_balance
-        : income - expense);
-
-  const savingsRate = summary.savings_rate !== undefined
-    ? summary.savings_rate
-    : calculateSavingsRate(income, expense);
+  const { income, expenses: expense, balance, savings_rate: savingsRate } = summary;
+  const empty = summary.transaction_count === 0;
 
   const isBalancePositive = balance >= 0;
   const isHealthySavings = savingsRate >= 20;
@@ -52,46 +42,46 @@ export function KPIGrid({ summary, currency, loading }) {
     >
       {/* 1. This Month's Income */}
       <StatCard
-        title="This Month's Income"
+        title={`${monthLabel} Income`}
         value={formatCurrency(income, currency)}
         icon={TrendingUp}
         variant="income"
         badgeText="Income"
         trendDirection="up"
-        secondaryText="Monthly income received"
+        secondaryText={empty ? 'No transactions recorded' : 'Monthly income received'}
       />
 
       {/* 2. This Month's Expenses */}
       <StatCard
-        title="This Month's Expenses"
+        title={`${monthLabel} Expenses`}
         value={formatCurrency(expense, currency)}
         icon={TrendingDown}
         variant="expense"
         badgeText="Expenses"
         trendDirection="down"
-        secondaryText={`${income > 0 ? ((expense / income) * 100).toFixed(0) : 0}% of income`}
+        secondaryText={income > 0 ? `${((expense / income) * 100).toFixed(0)}% of income` : 'No income recorded'}
       />
 
       {/* 3. This Month's Balance */}
       <StatCard
-        title="This Month's Balance"
+        title={`${monthLabel} Balance`}
         value={formatCurrency(balance, currency)}
         icon={Wallet}
         variant={isBalancePositive ? 'balance' : 'expense'}
-        badgeText={isBalancePositive ? 'Positive' : 'Deficit'}
+        badgeText={balance === 0 ? 'Zero balance' : isBalancePositive ? 'Positive' : 'Deficit'}
         trendDirection={isBalancePositive ? 'up' : 'down'}
         secondaryText="Income − expenses"
       />
 
       {/* 4. This Month's Savings Rate */}
       <StatCard
-        title="This Month's Savings Rate"
-        value={formatPercentage(savingsRate)}
+        title={`${monthLabel} Savings Rate`}
+        value={income > 0 ? formatPercentage(savingsRate) : '—'}
         icon={PiggyBank}
         variant="savings"
-        badgeText={isHealthySavings ? 'Healthy' : 'Low'}
+        badgeText={income > 0 ? (isHealthySavings ? 'Healthy' : 'Low') : undefined}
         trendDirection={isHealthySavings ? 'up' : 'neutral'}
-        secondaryText="Percentage of income saved"
+        secondaryText={income > 0 ? 'Percentage of income saved' : 'No income recorded'}
       />
     </div>
  

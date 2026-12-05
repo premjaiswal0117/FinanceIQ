@@ -1,4 +1,6 @@
 import sys
+import os
+from tempfile import TemporaryDirectory
 import pandas as pd
 import numpy as np
 from pathlib import Path
@@ -8,7 +10,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 from sklearn.ensemble import RandomForestRegressor
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.metrics import mean_absolute_error, mean_squared_error
 import joblib
 
 
@@ -20,7 +22,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 # Case-resilient path for Linux and Windows
 processed_dir = PROJECT_ROOT / "Data" / "Processed" if (PROJECT_ROOT / "Data" / "Processed").exists() else PROJECT_ROOT / "Data" / "processed"
-DATA_PATH = processed_dir / "cleaned_transactions.csv"
+DATA_PATH = Path(os.getenv("FINANCEIQ_PROCESSED_CSV", str(processed_dir / "cleaned_transactions.csv")))
 MODEL_DIR = PROJECT_ROOT / "Analytics" / "ML"
 MODEL_PATH = MODEL_DIR / "expense_prediction_model.pkl"
 
@@ -37,7 +39,12 @@ print("=" * 70)
 print("\nLoading dataset...")
 
 df = pd.read_csv(DATA_PATH)
-df["date"] = pd.to_datetime(df["date"])
+df["date"] = pd.to_datetime(df["date"], errors="coerce")
+df["amount"] = pd.to_numeric(df["amount"], errors="coerce")
+df["transaction_type"] = df["transaction_type"].str.strip().str.capitalize()
+df = df.dropna(subset=["transaction_id", "user_id", "date", "amount"])
+df = df[df["transaction_type"].isin(["Income", "Expense"]) & df["amount"].gt(0) & np.isfinite(df["amount"])]
+df = df.sort_values(list(df.columns), na_position="first").drop_duplicates("transaction_id")
 
 # Keep only valid positive expenses.
 # Negative expense records are treated as dirty data
@@ -207,7 +214,9 @@ features = [
     "quarter",
 ]
 
-model_data = monthly.dropna(
+month_number = monthly["month"].dt.year * 12 + monthly["month"].dt.month
+six_months_ago = month_number.groupby(monthly["user_id"]).shift(6)
+model_data = monthly[(month_number - six_months_ago).eq(6)].dropna(
     subset=features + ["target_expense"]
 ).copy()
 
@@ -225,10 +234,12 @@ print(f"Training-ready records     : {len(model_data)}")
 # Earlier months are used for training and later months
 # are used for testing.
 
-split_index = int(len(model_data) * 0.80)
-
-train_data = model_data.iloc[:split_index]
-test_data = model_data.iloc[split_index:]
+months = model_data["month"].drop_duplicates().tolist()
+if len(months) < 2:
+    raise SystemExit("Training requires at least two target months with six consecutive prior months.")
+cutoff = months[max(1, int(len(months) * 0.8))]
+train_data = model_data[model_data["month"] < cutoff]
+test_data = model_data[model_data["month"] >= cutoff]
 
 X_train = train_data[features]
 y_train = train_data["target_expense"]
@@ -259,11 +270,6 @@ baseline_rmse = np.sqrt(
         y_test,
         baseline_predictions
     )
-)
-
-baseline_r2 = r2_score(
-    y_test,
-    baseline_predictions
 )
 
 
@@ -307,11 +313,6 @@ rmse = np.sqrt(
     )
 )
 
-r2 = r2_score(
-    y_test,
-    predictions
-)
-
 
 # ============================================================
 # 13. Compare baseline and ML model
@@ -324,12 +325,10 @@ print("=" * 70)
 print("\nSimple Previous-Month Baseline:")
 print(f"MAE  : Rs. {baseline_mae:,.2f}")
 print(f"RMSE : Rs. {baseline_rmse:,.2f}")
-print(f"R2   : {baseline_r2:.4f}")
 
 print("\nImproved Random Forest:")
 print(f"MAE  : Rs. {mae:,.2f}")
 print(f"RMSE : Rs. {rmse:,.2f}")
-print(f"R2   : {r2:.4f}")
 
 
 if mae < baseline_mae:
@@ -374,17 +373,20 @@ MODEL_DIR.mkdir(
     exist_ok=True
 )
 
-joblib.dump(
-    {
-        "model": model,
-        "features": features,
-        "model_is_better_than_baseline": model_is_better,
-        "mae": mae,
-        "rmse": rmse,
-        "r2": r2,
-    },
-    MODEL_PATH
-)
+with TemporaryDirectory(dir=MODEL_DIR) as temporary:
+    artifact = Path(temporary) / MODEL_PATH.name
+    joblib.dump(
+        {
+            "model": model,
+            "features": features,
+            "model_is_better_than_baseline": model_is_better,
+            "mae": mae,
+            "rmse": rmse,
+        },
+        artifact,
+        compress=3,
+    )
+    artifact.replace(MODEL_PATH)
 
 
 # ============================================================

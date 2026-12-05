@@ -14,224 +14,32 @@ import {
 } from 'lucide-react';
 import { importTransactionsBulk } from '../../api/financeApi';
 
-const FIELD_ALIASES = {
-  date: [
-    'date',
-    'transaction date',
-    'transaction_date',
-    'value date',
-    'value_date',
-    'tran date',
-    'tran_date',
-    'txn date',
-    'txn_date'
-  ],
-  description: [
-    'description',
-    'narration',
-    'remarks',
-    'details',
-    'transaction details',
-    'transaction_details',
-    'particulars',
-    'notes',
-    'note'
-  ],
-  debit: [
-    'debit',
-    'withdrawal',
-    'withdraw',
-    'dr',
-    'debit amount',
-    'withdrawal amount (inr)'
-  ],
-  credit: [
-    'credit',
-    'deposit',
-    'cr',
-    'credit amount',
-    'deposit amount (inr)'
-  ],
-  amount: [
-    'amount',
-    'transaction amount',
-    'txn amount',
-    'value',
-    'net amount'
-  ],
-  balance: [
-    'balance',
-    'closing balance',
-    'available balance',
-    'balance (inr)'
-  ],
-  type: [
-    'transaction type',
-    'transaction_type',
-    'type',
-    'dr/cr',
-    'debit/credit'
-  ],
-  category: [
-    'category',
-    'expense category',
-    'expense_category'
-  ],
-  payment_mode: [
-    'payment mode',
-    'payment_mode',
-    'payment method',
-    'mode'
-  ],
-  location: [
-    'location',
-    'city',
-    'merchant location'
-  ]
+import { inspectStatement, parseStatement } from '../../utils/statementCsv';
+
+const columnLabels = {
+  date: 'Transaction date', description: 'Description', debit: 'Debit / money out',
+  credit: 'Credit / money in', amount: 'Single amount', type: 'Credit / debit indicator',
+  category: 'Category', payment_mode: 'Payment method', location: 'Location'
 };
+const separators = [[',', 'Comma'], [';', 'Semicolon'], ['\t', 'Tab'], ['|', 'Pipe']];
 
-function normalizeHeader(str) {
-  return String(str || '')
-    .trim()
-    .toLowerCase()
-    .replace(/^\uFEFF/, '')
-    .replace(/[_\-]+/g, ' ')
-    .replace(/\s+/g, ' ');
+async function readStatementFile(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('windows-1252').decode(bytes);
+  }
 }
 
-function parseCSV(text) {
-  const rows = [];
-  let row = [];
-  let cell = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < text.length; i += 1) {
-    const char = text[i];
-    const next = text[i + 1];
-
-    if (char === '"') {
-      if (inQuotes && next === '"') {
-        cell += '"';
-        i += 1;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === ',' && !inQuotes) {
-      row.push(cell.trim());
-      cell = '';
-    } else if ((char === '\n' || char === '\r') && !inQuotes) {
-      if (char === '\r' && next === '\n') {
-        i += 1;
-      }
-      row.push(cell.trim());
-      cell = '';
-      if (row.some((v) => String(v).trim() !== '')) {
-        rows.push(row);
-      }
-      row = [];
-    } else {
-      cell += char;
-    }
-  }
-
-  if (cell !== '' || row.length > 0) {
-    row.push(cell.trim());
-    if (row.some((v) => String(v).trim() !== '')) {
-      rows.push(row);
-    }
-  }
-
-  return rows;
-}
-
-function cleanAmount(val) {
-  if (val === null || val === undefined) return 0;
-  const cleaned = String(val)
-    .replace(/[₹$€£,\s]/g, '')
-    .replace(/[^\d.-]/g, '');
-  const num = parseFloat(cleaned);
-  return Number.isFinite(num) ? Math.abs(num) : 0;
-}
-
-function parseFlexibleDate(val) {
-  if (!val) return '';
-  const str = String(val).trim();
-
-  // 1. ISO YYYY-MM-DD
-  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
-    return str;
-  }
-
-  // 2. DD/MM/YYYY or DD-MM-YYYY
-  let match = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
-  if (match) {
-    const p1 = parseInt(match[1], 10);
-    const p2 = parseInt(match[2], 10);
-    const year = match[3];
-
-    // If p1 > 12, it must be DD/MM/YYYY
-    if (p1 > 12 && p2 <= 12) {
-      const day = String(p1).padStart(2, '0');
-      const month = String(p2).padStart(2, '0');
-      return `${year}-${month}-${day}`;
-    }
-    // If p2 > 12, it is MM/DD/YYYY
-    if (p2 > 12 && p1 <= 12) {
-      const month = String(p1).padStart(2, '0');
-      const day = String(p2).padStart(2, '0');
-      return `${year}-${month}-${day}`;
-    }
-    // Standard default for Indian/UK bank statements is DD/MM/YYYY
-    const day = String(p1).padStart(2, '0');
-    const month = String(p2).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-
-  // 3. YYYY/MM/DD
-  match = str.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/);
-  if (match) {
-    const year = match[1];
-    const month = match[2].padStart(2, '0');
-    const day = match[3].padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-
-  // 4. Fallback Date.parse
-  const d = new Date(str);
-  if (!Number.isNaN(d.getTime())) {
-    return d.toISOString().split('T')[0];
-  }
-
-  return '';
-}
-
-function inferCategoryFromDescription(desc, txnType) {
-  if (!desc) return txnType === 'Income' ? 'Salary' : 'Other';
-  const text = desc.toLowerCase();
-
-  if (txnType === 'Income') {
-    if (text.includes('salary') || text.includes('payroll') || text.includes('wage')) return 'Salary';
-    if (text.includes('dividend') || text.includes('interest') || text.includes('fd interest')) return 'Investment';
-    if (text.includes('refund') || text.includes('cashback')) return 'Refund';
-    return 'Income';
-  }
-
-  if (text.includes('swiggy') || text.includes('zomato') || text.includes('mcdonald') || text.includes('cafe') || text.includes('restaurant') || text.includes('starbucks') || text.includes('dine')) return 'Food';
-  if (text.includes('uber') || text.includes('ola') || text.includes('metro') || text.includes('fuel') || text.includes('petrol') || text.includes('irctc') || text.includes('rail') || text.includes('flight')) return 'Travel';
-  if (text.includes('blinkit') || text.includes('zepto') || text.includes('grocery') || text.includes('dmart') || text.includes('instamart') || text.includes('bigbasket') || text.includes('supermarket')) return 'Groceries';
-  if (text.includes('netflix') || text.includes('prime') || text.includes('hotstar') || text.includes('spotify') || text.includes('cinema') || text.includes('movie') || text.includes('theatre') || text.includes('game')) return 'Entertainment';
-  if (text.includes('bescom') || text.includes('electricity') || text.includes('water') || text.includes('wifi') || text.includes('broadband') || text.includes('airtel') || text.includes('jio') || text.includes('recharge') || text.includes('bill')) return 'Utilities';
-  if (text.includes('amazon') || text.includes('flipkart') || text.includes('myntra') || text.includes('zara') || text.includes('shopping') || text.includes('mall') || text.includes('h&m')) return 'Shopping';
-  if (text.includes('hospital') || text.includes('pharmacy') || text.includes('apollo') || text.includes('medical') || text.includes('clinic') || text.includes('doctor')) return 'Health';
-  if (text.includes('rent') || text.includes('maintenance')) return 'Housing';
-
-  return 'Other';
-}
-
-export function ImportCSVModal({ isOpen, onClose, onImportSuccess }) {
+export function ImportCSVModal({ isOpen, onClose, onImportSuccess, readOnly = false }) {
   const fileInputRef = useRef(null);
 
-  const [step, setStep] = useState('upload'); // 'upload' | 'preview' | 'result'
+  const [step, setStep] = useState('upload');
+  const [statement, setStatement] = useState(null);
+  const [format, setFormat] = useState({ dateOrder: 'auto', decimalMark: '.', amountConvention: 'auto' });
   const [fileName, setFileName] = useState('');
   const [detectedColumns, setDetectedColumns] = useState({});
   const [parsedTransactions, setParsedTransactions] = useState([]);
@@ -244,6 +52,7 @@ export function ImportCSVModal({ isOpen, onClose, onImportSuccess }) {
 
   const reset = () => {
     setStep('upload');
+    setStatement(null);
     setFileName('');
     setDetectedColumns({});
     setParsedTransactions([]);
@@ -260,139 +69,32 @@ export function ImportCSVModal({ isOpen, onClose, onImportSuccess }) {
     onClose();
   };
 
-  const processCSVContent = (csvText) => {
-    const table = parseCSV(csvText);
-    if (table.length < 2) {
-      throw new Error('CSV must contain a header row and at least one transaction row.');
-    }
-
-    const rawHeaders = table[0];
-    const normalizedHeaders = rawHeaders.map(normalizeHeader);
-
-    const findIndex = (aliases) => {
-      for (let i = 0; i < normalizedHeaders.length; i += 1) {
-        const h = normalizedHeaders[i];
-        if (aliases.includes(h)) return i;
-      }
-      return -1;
-    };
-
-    const mapping = {
-      date: findIndex(FIELD_ALIASES.date),
-      description: findIndex(FIELD_ALIASES.description),
-      debit: findIndex(FIELD_ALIASES.debit),
-      credit: findIndex(FIELD_ALIASES.credit),
-      amount: findIndex(FIELD_ALIASES.amount),
-      balance: findIndex(FIELD_ALIASES.balance),
-      type: findIndex(FIELD_ALIASES.type),
-      category: findIndex(FIELD_ALIASES.category),
-      payment_mode: findIndex(FIELD_ALIASES.payment_mode),
-      location: findIndex(FIELD_ALIASES.location)
-    };
-
-    // Validation: Must have a date column
-    if (mapping.date === -1) {
-      throw new Error('Could not detect a Date column (e.g., "Date", "Transaction Date", "Value Date").');
-    }
-
-    // Must have either (Debit/Credit) OR (Amount)
-    const hasDualCols = mapping.debit !== -1 || mapping.credit !== -1;
-    const hasSingleAmount = mapping.amount !== -1;
-
-    if (!hasDualCols && !hasSingleAmount) {
-      throw new Error('Could not find transaction amount columns (need either "Debit" & "Credit" or "Amount").');
-    }
-
-    const validTxns = [];
-    let skipped = 0;
-
-    for (let i = 1; i < table.length; i += 1) {
-      const row = table[i];
-      const getVal = (idx) => (idx >= 0 && idx < row.length ? String(row[idx] || '').trim() : '');
-
-      const rawDate = getVal(mapping.date);
-      const isoDate = parseFlexibleDate(rawDate);
-      if (!isoDate) {
-        skipped += 1;
-        continue;
-      }
-
-      const desc = getVal(mapping.description) || 'Bank Transaction';
-      let txnType = '';
-      let txnAmount = 0;
-
-      if (hasDualCols) {
-        const debitVal = cleanAmount(getVal(mapping.debit));
-        const creditVal = cleanAmount(getVal(mapping.credit));
-
-        if (debitVal > 0 && creditVal === 0) {
-          txnType = 'Expense';
-          txnAmount = debitVal;
-        } else if (creditVal > 0 && debitVal === 0) {
-          txnType = 'Income';
-          txnAmount = creditVal;
-        } else if (debitVal > 0 && creditVal > 0) {
-          txnType = 'Expense';
-          txnAmount = debitVal;
-        }
-      }
-
-      if (!txnAmount && hasSingleAmount) {
-        const amt = cleanAmount(getVal(mapping.amount));
-        const rawType = getVal(mapping.type).toLowerCase();
-
-        if (rawType.includes('cr') || rawType.includes('income') || rawType.includes('deposit')) {
-          txnType = 'Income';
-          txnAmount = amt;
-        } else if (rawType.includes('dr') || rawType.includes('expense') || rawType.includes('withdrawal')) {
-          txnType = 'Expense';
-          txnAmount = amt;
-        } else if (desc.toLowerCase().includes('salary') || desc.toLowerCase().includes('credited')) {
-          txnType = 'Income';
-          txnAmount = amt;
-        } else {
-          txnType = 'Expense';
-          txnAmount = amt;
-        }
-      }
-
-      if (!txnAmount || txnAmount <= 0) {
-        skipped += 1;
-        continue;
-      }
-
-      const explicitCategory = getVal(mapping.category);
-      const category = explicitCategory || inferCategoryFromDescription(desc, txnType);
-      const paymentMode = getVal(mapping.payment_mode) || 'Bank';
-      const location = getVal(mapping.location) || 'Online';
-
-      validTxns.push({
-        date: isoDate,
-        transaction_type: txnType,
-        category,
-        amount: txnAmount,
-        payment_mode: paymentMode,
-        location,
-        notes: desc
-      });
-    }
-
-    if (validTxns.length === 0) {
-      throw new Error(`Found ${table.length - 1} rows, but no valid transactions could be parsed. Check column formats.`);
-    }
-
-    setDetectedColumns({
-      date: rawHeaders[mapping.date] || 'Not found',
-      amount: hasDualCols
-        ? `Debit: ${rawHeaders[mapping.debit] || '—'}, Credit: ${rawHeaders[mapping.credit] || '—'}`
-        : rawHeaders[mapping.amount],
-      description: mapping.description >= 0 ? rawHeaders[mapping.description] : 'Defaulted',
-      balanceIgnored: mapping.balance >= 0 ? rawHeaders[mapping.balance] : null
-    });
-
-    setParsedTransactions(validTxns);
+  const processCSVContent = (text, options) => {
+    const { transactions, skipped, detectedColumns } = parseStatement(text, options);
+    setDetectedColumns(detectedColumns);
+    setParsedTransactions(transactions);
     setSkippedRowsCount(skipped);
     setStep('preview');
+  };
+
+  const changeLayout = (options) => {
+    try {
+      const layout = inspectStatement(statement.text, options);
+      setStatement({ text: statement.text, layout });
+      setParseError('');
+    } catch (err) {
+      setParseError(err.message);
+    }
+  };
+
+  const previewMappedStatement = () => {
+    try {
+      const { delimiter, headerRow, mapping } = statement.layout;
+      setParseError('');
+      processCSVContent(statement.text, { delimiter, headerRow, mapping, ...format });
+    } catch (err) {
+      setParseError(err.message);
+    }
   };
 
   const handleFile = async (e) => {
@@ -408,15 +110,20 @@ export function ImportCSVModal({ isOpen, onClose, onImportSuccess }) {
     }
 
     try {
-      const text = await file.text();
-      processCSVContent(text);
+      const text = await readStatementFile(file);
+      const layout = inspectStatement(text);
+      const options = { dateOrder: 'auto', decimalMark: '.', amountConvention: 'auto' };
+      setStatement({ text, layout });
+      setFormat(options);
+      setStep('mapping');
+      if (layout.delimiter === ',' && layout.headerRow === 0) processCSVContent(text, options);
     } catch (err) {
       setParseError(err.message || 'Failed to parse CSV file.');
     }
   };
 
   const handleConfirmImport = async () => {
-    if (parsedTransactions.length === 0) return;
+    if (readOnly || isImporting || parsedTransactions.length === 0) return;
 
     setIsImporting(true);
     setParseError('');
@@ -425,7 +132,7 @@ export function ImportCSVModal({ isOpen, onClose, onImportSuccess }) {
       const res = await importTransactionsBulk(parsedTransactions);
       setImportResult(res);
       setStep('result');
-      if (onImportSuccess) {
+      if (res.imported > 0 && onImportSuccess) {
         await onImportSuccess();
       }
     } catch (err) {
@@ -472,6 +179,12 @@ export function ImportCSVModal({ isOpen, onClose, onImportSuccess }) {
       }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="statement-import-title"
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') handleClose();
+        }}
         className="glass-card animate-fade-in"
         style={{
           width: '100%',
@@ -513,6 +226,7 @@ export function ImportCSVModal({ isOpen, onClose, onImportSuccess }) {
 
             <div>
               <h2
+                id="statement-import-title"
                 style={{
                   margin: 0,
                   color: '#ffffff',
@@ -538,6 +252,8 @@ export function ImportCSVModal({ isOpen, onClose, onImportSuccess }) {
             type="button"
             className="icon-btn"
             onClick={handleClose}
+            aria-label="Close CSV import"
+            autoFocus
             disabled={isImporting}
           >
             <X size={18} />
@@ -605,7 +321,7 @@ export function ImportCSVModal({ isOpen, onClose, onImportSuccess }) {
                   margin: '0 auto 1.25rem'
                 }}
               >
-                Supports HDFC, ICICI, SBI, Axis, Kotak, Chase, and custom personal finance exports.
+                Upload a statement from any bank. If its columns differ, you can map them before importing.
               </p>
 
               <button
@@ -694,6 +410,57 @@ export function ImportCSVModal({ isOpen, onClose, onImportSuccess }) {
           </div>
         )}
 
+        {step === 'mapping' && statement && (
+          <div>
+            <h3>Map statement columns</h3>
+            <p>Choose the date and either a single amount or separate debit and credit columns. Review the dates and values before importing. Two-digit years are interpreted as 2000–2099. Only import INR amounts.</p>
+            <div className="statement-mapping-grid">
+              <label>Separator
+                <select value={statement.layout.delimiter} onChange={(e) => changeLayout({ delimiter: e.target.value })}>
+                  {separators.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+              </label>
+              <label>Header row (non-empty rows)
+                <select value={statement.layout.headerRow} onChange={(e) => changeLayout({
+                  delimiter: statement.layout.delimiter, headerRow: Number(e.target.value)
+                })}>
+                  {statement.layout.table.slice(0, Math.max(50, statement.layout.headerRow + 1)).map((row, index) => (
+                    <option key={index} value={index}>{index + 1}: {row.slice(0, 3).join(' / ').slice(0, 90)}</option>
+                  ))}
+                </select>
+              </label>
+              {[
+                ['dateOrder', 'Date order', [['auto', 'Auto (unambiguous dates only)'], ['dmy', 'Day / month / year'], ['mdy', 'Month / day / year']]],
+                ['decimalMark', 'Decimal separator', [['.', 'Period (1,234.56)'], [',', 'Comma (1.234,56)']]],
+                ['amountConvention', 'Single amount without a type', [['auto', 'Detect from sign and descriptions'], ['credit-positive', 'Positive = income'], ['debit-positive', 'Positive = expense']]]
+              ].map(([key, label, choices]) => (
+                <label key={key}>{label}
+                  <select value={format[key]} onChange={(e) => setFormat({ ...format, [key]: e.target.value })}>
+                    {choices.map(([value, title]) => <option key={value} value={value}>{title}</option>)}
+                  </select>
+                </label>
+              ))}
+              {Object.entries(columnLabels).map(([field, label]) => (
+                <label key={field}>{label}
+                  <select value={statement.layout.mapping[field]} onChange={(e) => setStatement({
+                    ...statement,
+                    layout: { ...statement.layout, mapping: { ...statement.layout.mapping, [field]: Number(e.target.value) } }
+                  })}>
+                    <option value={-1}>Skip column</option>
+                    {statement.layout.headers.map((header, index) => (
+                      <option key={index} value={index}>{index + 1}. {header || '(unnamed)'}</option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </div>
+            <div className="statement-mapping-actions">
+              <button type="button" className="btn-secondary" onClick={reset}>Choose another file</button>
+              <button type="button" className="btn-primary" onClick={previewMappedStatement}>Preview import</button>
+            </div>
+          </div>
+        )}
+
         {/* STEP 2: PREVIEW */}
         {step === 'preview' && (
           <div>
@@ -717,7 +484,7 @@ export function ImportCSVModal({ isOpen, onClose, onImportSuccess }) {
                   </strong>
                   {skippedRowsCount > 0 && (
                     <div style={{ color: '#fbbf24', fontSize: '0.78rem', marginTop: '2px' }}>
-                      {skippedRowsCount} {skippedRowsCount === 1 ? 'row' : 'rows'} skipped (empty or zero amount)
+                      {skippedRowsCount} {skippedRowsCount === 1 ? 'row' : 'rows'} skipped (check dates, amounts, transaction types, and currency)
                     </div>
                   )}
                 </div>
@@ -865,17 +632,21 @@ export function ImportCSVModal({ isOpen, onClose, onImportSuccess }) {
               <button
                 type="button"
                 className="btn-secondary"
-                onClick={() => setStep('upload')}
+                onClick={() => {
+                  setParseError('');
+                  setStep('mapping');
+                }}
                 disabled={isImporting}
               >
-                Back / Re-upload
+                Adjust columns or format
               </button>
 
               <button
                 type="button"
                 className="btn-primary"
                 onClick={handleConfirmImport}
-                disabled={isImporting}
+                disabled={readOnly || isImporting}
+                title={readOnly ? 'Sign in to your account to import transactions' : undefined}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -916,15 +687,19 @@ export function ImportCSVModal({ isOpen, onClose, onImportSuccess }) {
                 color: '#34d399'
               }}
             >
-              <CheckCircle2 size={32} />
+              {importResult?.imported > 0 ? <CheckCircle2 size={32} /> : <AlertCircle size={32} />}
             </div>
 
             <h3 style={{ margin: '0 0 0.5rem', color: '#ffffff', fontSize: '1.3rem', fontWeight: 800 }}>
-              Import Complete!
+              {importResult?.failed > 0
+                ? (importResult.imported > 0 ? 'Import finished with errors' : 'Import failed')
+                : (importResult?.imported > 0 ? 'Import complete' : 'No new transactions')}
             </h3>
 
             <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem', margin: '0 0 1.5rem' }}>
-              Your transactions have been securely saved to your personal FinanceIQ account.
+              {importResult?.imported > 0
+                ? 'The imported rows were saved to your ledger.'
+                : 'Your ledger has no new entries from this file.'}
             </p>
 
             <div
@@ -961,6 +736,12 @@ export function ImportCSVModal({ isOpen, onClose, onImportSuccess }) {
                 </div>
               </div>
             </div>
+
+            {importResult?.errors?.length > 0 && (
+              <ul role="status" className="import-errors">
+                {importResult.errors.map((message) => <li key={message}>{message}</li>)}
+              </ul>
+            )}
 
             <button
               type="button"

@@ -1,4 +1,5 @@
 import pandas as pd
+import os
 from pathlib import Path
 
 # Project root
@@ -8,8 +9,10 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 raw_dir = BASE_DIR / "Data" / "Raw" if (BASE_DIR / "Data" / "Raw").exists() else BASE_DIR / "Data" / "raw"
 processed_dir = BASE_DIR / "Data" / "Processed" if (BASE_DIR / "Data" / "Processed").exists() else BASE_DIR / "Data" / "processed"
 
-INPUT_PATH = raw_dir / "budgetwise_finance_dataset.csv"
-OUTPUT_PATH = processed_dir / "cleaned_transactions.csv"
+INPUT_PATH = Path(os.getenv("FINANCEIQ_RAW_CSV", str(raw_dir / "budgetwise_finance_dataset.csv")))
+OUTPUT_PATH = Path(os.getenv("FINANCEIQ_PROCESSED_CSV", str(processed_dir / "cleaned_transactions.csv")))
+if OUTPUT_PATH.resolve() == INPUT_PATH.resolve():
+    raise ValueError("The processed output must be separate from the raw CSV.")
 
 # Load raw data
 df = pd.read_csv(INPUT_PATH)
@@ -292,6 +295,17 @@ df = df.dropna(
 removed = before - len(df)
 
 print("Rows removed due to missing critical data:", removed)
+
+df["transaction_type"] = df["transaction_type"].str.capitalize()
+df = df[
+    df["amount"].gt(0) & df["amount"].lt(float("inf"))
+    & df["transaction_type"].isin(["Income", "Expense"])
+    & df["transaction_id"].astype(str).str.strip().ne("")
+    & df["user_id"].astype(str).str.strip().ne("")
+]
+before_dedup = len(df)
+df = df.sort_values(list(df.columns), na_position="first").drop_duplicates("transaction_id")
+print("Conflicting transaction IDs removed:", before_dedup - len(df))
 
 
 # --------------------------------------------------

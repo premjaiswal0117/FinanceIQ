@@ -11,7 +11,6 @@ import {
   ShieldCheck,
   Sparkles,
   Lightbulb,
-  Info,
   CheckCircle2,
   AlertTriangle,
   Sliders,
@@ -108,18 +107,16 @@ export function NeedsVsWantsChart({
 
   const chartData = [
     {
-      name: 'Needs',
+      name: 'Essentials',
       value: totalNeeds,
       color: NEEDS_COLOR,
-      percent: needsPercent,
-      description: 'Essential Living Expenses'
+      percent: needsPercent
     },
     {
-      name: 'Wants',
+      name: 'Extras',
       value: totalWants,
       color: WANTS_COLOR,
-      percent: wantsPercent,
-      description: 'Discretionary & Lifestyle'
+      percent: wantsPercent
     }
   ].filter((item) => item.value > 0);
 
@@ -139,7 +136,7 @@ export function NeedsVsWantsChart({
         marginBottom: '1.5rem'
       }}
     >
-      {/* 1. Header with Timeframe, 50/30 Benchmark Tag, and Adjust Classification Button */}
+      {/* Spending breakdown and category controls */}
       <div
         style={{
           display: 'flex',
@@ -177,7 +174,7 @@ export function NeedsVsWantsChart({
                     margin: 0
                   }}
                 >
-                  Needs vs Wants Analysis
+                  Needs and Wants
                 </h3>
                 {hasEstimatedClassifications && (
                   <span
@@ -207,30 +204,11 @@ export function NeedsVsWantsChart({
               margin: 0
             }}
           >
-            Essential living costs vs discretionary lifestyle spending for <strong>{currentMonthLabel}</strong>
+            Essentials and extras for <strong>{currentMonthLabel}</strong>
           </p>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              backgroundColor: 'rgba(255, 255, 255, 0.04)',
-              padding: '5px 12px',
-              borderRadius: '999px',
-              border: '1px solid var(--border-subtle)',
-              fontSize: '0.78rem',
-              color: '#a5b4fc',
-              fontWeight: 600
-            }}
-            title="Standard 50/30/20 Budgeting Rule: 50% Needs, 30% Wants, 20% Savings"
-          >
-            <Info size={14} color="#818cf8" />
-            <span>Target: 50% Needs • 30% Wants</span>
-          </div>
-
           <button
             type="button"
             className="btn-secondary"
@@ -245,7 +223,7 @@ export function NeedsVsWantsChart({
             title="Review and correct categories classified as Needs or Wants"
           >
             <Sliders size={14} />
-            Review & Adjust Classification
+            Edit Categories
           </button>
         </div>
       </div>
@@ -328,7 +306,7 @@ export function NeedsVsWantsChart({
                 <ShieldCheck size={16} />
               </div>
               <span style={{ fontSize: '0.85rem', fontWeight: 700, color: '#f8fafc' }}>
-                Needs (Essential)
+                Needs (Essentials)
               </span>
             </div>
 
@@ -410,7 +388,7 @@ export function NeedsVsWantsChart({
                 <Sparkles size={16} />
               </div>
               <span style={{ fontSize: '0.85rem', fontWeight: 700, color: '#f8fafc' }}>
-                Wants (Discretionary)
+                Wants (Extras)
               </span>
             </div>
 
@@ -418,9 +396,8 @@ export function NeedsVsWantsChart({
               style={{
                 fontSize: '0.78rem',
                 fontWeight: 800,
-                color: wantsPercent > 35 ? '#fb7185' : '#34d399',
-                backgroundColor:
-                  wantsPercent > 35 ? 'rgba(244, 63, 94, 0.15)' : 'rgba(16, 185, 129, 0.15)',
+                color: '#fb7185',
+                backgroundColor: 'rgba(244, 63, 94, 0.15)',
                 padding: '2px 8px',
                 borderRadius: '999px'
               }}
@@ -465,11 +442,11 @@ export function NeedsVsWantsChart({
         </div>
       </div>
 
-      {/* 4. Visual Comparison, Donut Chart & Progress Split */}
+      {/* Spending chart and totals */}
       <div
+        className="needs-wants-layout"
         style={{
           display: 'grid',
-          gridTemplateColumns: hasData ? 'minmax(220px, 1fr) minmax(280px, 1.4fr)' : '1fr',
           gap: '1.5rem',
           alignItems: 'center',
           padding: '1.25rem',
@@ -550,7 +527,6 @@ export function NeedsVsWantsChart({
                 </PieChart>
               </ResponsiveContainer>
 
-              {/* Center Ratio Display */}
               <div
                 style={{
                   position: 'absolute',
@@ -562,93 +538,20 @@ export function NeedsVsWantsChart({
                 }}
               >
                 <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: 600 }}>
-                  Ratio
+                  Total spent
                 </div>
                 <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#ffffff' }}>
-                  {needsPercent}:{wantsPercent}
+                  {formatCurrency(totalExpense, currency, true)}
                 </div>
               </div>
             </div>
 
-            {/* Split Bar & Budget Health Assessment */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
-                  <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#22d3ee' }}>
-                    Needs: {needsPercent}% ({formatCurrency(totalNeeds, currency)})
-                  </span>
-                  <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#fb7185' }}>
-                    Wants: {wantsPercent}% ({formatCurrency(totalWants, currency)})
-                  </span>
-                </div>
-
-                {/* Split Progress Bar */}
-                <div
-                  style={{
-                    height: '10px',
-                    width: '100%',
-                    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                    borderRadius: '999px',
-                    overflow: 'hidden',
-                    display: 'flex'
-                  }}
-                >
-                  <div
-                    style={{
-                      width: `${needsPercent}%`,
-                      backgroundColor: NEEDS_COLOR,
-                      transition: 'width 0.4s ease'
-                    }}
-                  />
-                  <div
-                    style={{
-                      width: `${wantsPercent}%`,
-                      backgroundColor: WANTS_COLOR,
-                      transition: 'width 0.4s ease'
-                    }}
-                  />
-                </div>
+            <div style={{ display: 'grid', gap: '0.75rem' }}>
+              <div style={{ fontWeight: 700, color: '#22d3ee' }}>
+                Essentials: {formatCurrency(totalNeeds, currency)} ({needsPercent}%)
               </div>
-
-              {/* 50/30/20 Rule Benchmark Status */}
-              <div
-                style={{
-                  padding: '0.85rem 1rem',
-                  borderRadius: '10px',
-                  backgroundColor: 'rgba(255, 255, 255, 0.03)',
-                  border: '1px solid rgba(255, 255, 255, 0.06)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '1rem',
-                  flexWrap: 'wrap'
-                }}
-              >
-                <div style={{ fontSize: '0.78rem', color: '#cbd5e1' }}>
-                  <span style={{ fontWeight: 700, color: '#ffffff' }}>50/30 Rule Evaluation: </span>
-                  {wantsPercent <= 30 ? (
-                    <span>Discretionary spending is well within guideline (&le; 30%).</span>
-                  ) : wantsPercent <= 40 ? (
-                    <span>Slightly elevated wants ({wantsPercent}% vs 30% guideline).</span>
-                  ) : (
-                    <span>Discretionary wants exceed 40% of expenses. Scope to optimize savings.</span>
-                  )}
-                </div>
-
-                <div
-                  style={{
-                    fontSize: '0.75rem',
-                    fontWeight: 700,
-                    padding: '3px 8px',
-                    borderRadius: '6px',
-                    whiteSpace: 'nowrap',
-                    backgroundColor:
-                      wantsPercent <= 35 ? 'rgba(34, 197, 94, 0.15)' : 'rgba(245, 158, 11, 0.15)',
-                    color: wantsPercent <= 35 ? '#4ade80' : '#fbbf24'
-                  }}
-                >
-                  {wantsPercent <= 35 ? 'Healthy Balance' : 'Discretionary Alert'}
-                </div>
+              <div style={{ fontWeight: 700, color: '#fb7185' }}>
+                Extras: {formatCurrency(totalWants, currency)} ({wantsPercent}%)
               </div>
             </div>
           </>
@@ -656,7 +559,7 @@ export function NeedsVsWantsChart({
       </div>
 
       {/* 5. Actionable Spending Insights */}
-      {insights.length > 0 && (
+      {hasData && insights.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <Lightbulb size={16} color="#fbbf24" />
@@ -668,7 +571,7 @@ export function NeedsVsWantsChart({
                 margin: 0
               }}
             >
-              Actionable Spending Insights
+              Spending tips
             </h4>
           </div>
 

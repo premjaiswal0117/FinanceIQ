@@ -14,6 +14,7 @@ Guarantees:
 
 import os
 import re
+import calendar
 import logging
 from pathlib import Path
 import datetime
@@ -44,34 +45,169 @@ def get_ai_status() -> dict:
     """
     api_key = os.environ.get("OPENAI_API_KEY", "").strip()
     is_configured = bool(api_key and not api_key.startswith("your_") and len(api_key) > 10)
-    model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
-
     return {
-        "configured": is_configured,
-        "provider": "openai" if is_configured else "builtin_analytics_engine",
-        "model": model if is_configured else "FinanceIQ Analytics Engine",
-        "provider_label": ("OpenAI" if not model else f"OpenAI ({model})") if is_configured else "FinanceIQ Analytics Engine",
+        "configured": False,
+        "openai_available": is_configured,
+        "provider": "builtin_analytics_engine",
+        "model": "FinanceIQ Analytics Engine",
+        "provider_label": "FinanceIQ Analytics Engine",
         "setup_required": None if is_configured else "To enable generative OpenAI chat completions, set OPENAI_API_KEY in Backend/.env or your environment variables."
     }
 
 
-def gather_user_financial_context(db: Session, user_id: str, currency: str = "INR") -> dict:
+def resolve_period(message, year=None, month=None, day=None, today=None):
+    today = today or datetime.date.today()
+    iso = re.search(r"\b\d{4}-\d{2}-\d{2}\b", message)
+    numeric = re.search(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", message)
+    if day or iso or numeric:
+        if not day:
+            day = (datetime.date.fromisoformat(iso.group()) if iso else
+                   datetime.date(int(numeric[3]), int(numeric[2]), int(numeric[1])))
+        return day, day, day.isoformat()
+
+    normalized = message.lower()
+    names = {name.lower(): index for index, name in enumerate(calendar.month_name) if index}
+    names.update({name.lower(): index for index, name in enumerate(calendar.month_abbr) if index})
+    names.update(dict(zip(
+        ("जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर"),
+        range(1, 13)
+    )))
+    named = re.search(r"(?<!\w)(" + "|".join(names) + r")(?!\w)(?:\s+(\d{4}))?", normalized)
+    if year is not None or month is not None:
+        if year is None or month is None:
+            raise ValueError("Provide both year and month.")
+    elif re.search(r"\b(last month|pichle mahine|pichhle mahine)\b|पिछले महीने|गेल्या महिन्यात", normalized):
+        previous = today.replace(day=1) - datetime.timedelta(days=1)
+        year, month = previous.year, previous.month
+    elif re.search(r"\b(this month|is mahine)\b|इस महीने|या महिन्यात", normalized):
+        year, month = today.year, today.month
+    elif named and (named[2] or named[1] not in {"may", "mar", "aug", "sep", "oct", "dec"}
+                    or re.search(r"\b(?:in|for|during)\s+" + re.escape(named[1]), normalized)):
+        year, month = int(named[2] or today.year), names[named[1]]
+    else:
+        return None
+    start = datetime.date(year, month, 1)
+    return start, start.replace(day=calendar.monthrange(year, month)[1]), start.strftime("%B %Y")
+
+
+def comparison_periods(message):
+    if not re.search(r"\b(compare|versus|vs\.?)\b", message, re.IGNORECASE):
+        return None
+    parts = re.split(r"\s+(?:versus|vs\.?|and|with|to)\s+", message, maxsplit=1, flags=re.IGNORECASE)
+    if len(parts) != 2:
+        return None
+    years = re.findall(r"\b[1-9]\d{3}\b", message)
+    reference = datetime.date(int(years[0]), 1, 1) if len(years) == 1 and not re.search(
+        r"\b(?:this|last) month\b", message, re.IGNORECASE
+    ) else None
+    try:
+        periods = [resolve_period(part, today=reference) for part in parts]
+    except ValueError:
+        return None
+    if (not all(periods) or any(start == end for start, end, _ in periods)
+            or periods[0][:2] == periods[1][:2]):
+        return None
+
+    return periods
+
+
+def compare_ledger_months(db: Session, user_id: str, periods, currency: str, category=None):
+    figures = []
+    for start, end, label in periods:
+        row = db.execute(text("""
+            SELECT COUNT(*) AS count,
+                   SUM(ABS(amount)) FILTER (WHERE transaction_type = 'Income') AS income,
+                   SUM(ABS(amount)) FILTER (WHERE transaction_type = 'Expense') AS expenses
+            FROM transactions
+            WHERE user_id = :user_id AND date BETWEEN :start AND :end
+        """), {"user_id": user_id, "start": start, "end": end}).one()
+        figures.append((label, row.count, row.income or 0, row.expenses or 0))
+
+    symbol = "$" if currency == "USD" else "₹"
+    category_totals = []
+    if all(count for _, count, _, _ in figures) or category:
+        for start, end, _ in periods:
+            rows = db.execute(text("""
+                SELECT LOWER(COALESCE(NULLIF(TRIM(category), ''), 'Other')) AS key,
+                       MIN(COALESCE(NULLIF(TRIM(category), ''), 'Other')) AS label,
+                       SUM(ABS(amount)) AS total
+                FROM transactions
+                WHERE user_id = :user_id AND date BETWEEN :start AND :end
+                  AND transaction_type = 'Expense'
+                GROUP BY 1
+            """), {"user_id": user_id, "start": start, "end": end}).mappings().all()
+            category_totals.append({row["key"]: (row["label"], row["total"] or 0) for row in rows})
+
+    if category:
+        key = category.casefold()
+        if not any(key in totals for totals in category_totals):
+            return f"No expenses matched **{category}** in {figures[0][0]} or {figures[1][0]}."
+        first, second = [totals.get(key, (category, 0)) for totals in category_totals]
+        label = next((name for name, _ in (first, second) if name != category), category.title())
+        lines = [f"**{label} spending**"]
+        for (month_label, count, _, _), (_, amount) in zip(figures, (first, second)):
+            lines.append(f"**{month_label}:** {symbol}{amount:,.2f}" if count else
+                         f"**{month_label}:** No transactions recorded.")
+        if all(count for _, count, _, _ in figures):
+            difference = second[1] - first[1]
+            lines.append(f"Change in {figures[1][0]}: **{symbol}{abs(difference):,.2f} "
+                         f"{'more' if difference > 0 else 'less'}**." if difference else
+                         "Recorded spending in this category was the same in both months.")
+        return "\n\n".join(lines)
+
+    lines = ["**Monthly comparison**"]
+    for label, count, income, expenses in figures:
+        if not count:
+            lines.append(f"**{label}:** No transactions recorded.")
+            continue
+        lines.append(f"**{label}:** Income {symbol}{income:,.2f} · Expenses {symbol}{expenses:,.2f} "
+                     f"· Net cash flow {symbol}{income - expenses:,.2f}")
+    if all(count for _, count, _, _ in figures):
+        first, second = figures
+        difference = second[3] - first[3]
+        lines.append(
+            f"Expenses were {symbol}{abs(difference):,.2f} "
+            f"{'higher' if difference > 0 else 'lower'} in {second[0]} than in {first[0]}."
+            if difference else "Recorded expenses were the same in both months."
+        )
+        earlier, later = category_totals
+        changes = []
+        for key in earlier.keys() | later.keys():
+            label, before = earlier.get(key, (key, 0))
+            after_label, after = later.get(key, (label, 0))
+            if after != before:
+                changes.append((after_label, after - before))
+        if changes:
+            changes.sort(key=lambda item: (-abs(item[1]), item[0].casefold()))
+            lines.append("**Largest category changes**\n" + "\n".join(
+                f"• {label}: {symbol}{abs(change):,.2f} {'more' if change > 0 else 'less'}"
+                for label, change in changes[:3]
+            ))
+    return "\n\n".join(lines)
+
+
+def gather_user_financial_context(db: Session, user_id: str, currency: str = "INR", period=None) -> dict:
     """
     Queries and builds a comprehensive, isolated financial dataset for the authenticated user.
     """
     currency_symbol = "$" if currency == "USD" else "₹"
+    params = {"user_id": user_id}
+    date_filter = ""
+    if period:
+        params.update(start_date=period[0], end_date=period[1])
+        date_filter = " AND date BETWEEN :start_date AND :end_date"
 
     # 1. Overall Summary
     sum_res = db.execute(
-        text("""
+        text(f"""
             SELECT
                 COALESCE(SUM(CASE WHEN transaction_type = 'Income' THEN ABS(amount) ELSE 0 END), 0) AS total_income,
                 COALESCE(SUM(CASE WHEN transaction_type = 'Expense' THEN ABS(amount) ELSE 0 END), 0) AS total_expense,
                 COUNT(*) AS tx_count
             FROM transactions
-            WHERE user_id = :user_id
+            WHERE user_id = :user_id {date_filter}
         """),
-        {"user_id": user_id}
+        params
     ).fetchone()
 
     total_income = float(sum_res.total_income or 0)
@@ -82,7 +218,7 @@ def gather_user_financial_context(db: Session, user_id: str, currency: str = "IN
 
     # 2. Monthly History (up to last 6 months)
     monthly_rows = db.execute(
-        text("""
+        text(f"""
             SELECT
                 EXTRACT(YEAR FROM date)::INT AS yr,
                 EXTRACT(MONTH FROM date)::INT AS mo,
@@ -90,12 +226,12 @@ def gather_user_financial_context(db: Session, user_id: str, currency: str = "IN
                 COALESCE(SUM(CASE WHEN transaction_type = 'Expense' THEN ABS(amount) ELSE 0 END), 0) AS expense,
                 COUNT(*) as count
             FROM transactions
-            WHERE user_id = :user_id AND date IS NOT NULL
+            WHERE user_id = :user_id AND date IS NOT NULL {date_filter}
             GROUP BY EXTRACT(YEAR FROM date), EXTRACT(MONTH FROM date)
             ORDER BY yr DESC, mo DESC
             LIMIT 6
         """),
-        {"user_id": user_id}
+        params
     ).fetchall()
 
     month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -123,17 +259,17 @@ def gather_user_financial_context(db: Session, user_id: str, currency: str = "IN
 
     # 3. Category Breakdown (Expenses)
     cat_rows = db.execute(
-        text("""
+        text(f"""
             SELECT
                 category,
                 COALESCE(SUM(ABS(amount)), 0) as total_spending,
                 COUNT(*) as count
             FROM transactions
-            WHERE user_id = :user_id AND transaction_type = 'Expense'
+            WHERE user_id = :user_id AND transaction_type = 'Expense' {date_filter}
             GROUP BY category
             ORDER BY total_spending DESC
         """),
-        {"user_id": user_id}
+        params
     ).fetchall()
 
     categories = []
@@ -224,16 +360,16 @@ def gather_user_financial_context(db: Session, user_id: str, currency: str = "IN
             "status": status_label
         })
 
-    # 6. Recent Anomalies / Unusual Expenses
-    anomalies_rows = db.execute(
-        text("""
+    # 6. Largest expenses in the requested period
+    largest_expense_rows = db.execute(
+        text(f"""
             SELECT transaction_id, date, category, amount, notes
             FROM transactions
-            WHERE user_id = :user_id AND transaction_type = 'Expense' AND amount > 0
+            WHERE user_id = :user_id AND transaction_type = 'Expense' AND amount > 0 {date_filter}
             ORDER BY amount DESC
             LIMIT 3
         """),
-        {"user_id": user_id}
+        params
     ).fetchall()
     top_expenses = [
         {
@@ -242,12 +378,13 @@ def gather_user_financial_context(db: Session, user_id: str, currency: str = "IN
             "amount": float(r.amount or 0),
             "notes": r.notes or ""
         }
-        for r in anomalies_rows
+        for r in largest_expense_rows
     ]
 
     return {
         "currency_symbol": currency_symbol,
         "currency": currency,
+        "period_label": period[2] if period else None,
         "total_income": total_income,
         "total_expense": total_expense,
         "net_balance": net_balance,
@@ -278,6 +415,8 @@ def generate_deterministic_answer(message: str, context: dict, user_name: str = 
     expense = context["total_expense"]
     balance = context["net_balance"]
     rate = context["savings_rate"]
+    rate_label = f"{rate:.1f}%" if income > 0 else "Unavailable without income"
+    scoped = bool(context.get("period_label"))
     tx_count = context["tx_count"]
     categories = context["categories"]
     nw = context["needs_vs_wants"]
@@ -343,9 +482,9 @@ def generate_deterministic_answer(message: str, context: dict, user_name: str = 
         items_str = "\n".join([f"• **{e['category']}:** {sym}{e['amount']:,.0f} on {e['date']} ({e['notes'] or 'Standard purchase'})" for e in top_exp])
         return (
             f"**Unusual & Peak Spending Analysis:**\n\n"
-            f"Here are your highest outflow transactions evaluated by our anomaly detection engine:\n\n"
+            f"Largest recorded expenses in this period:\n\n"
             f"{items_str}\n\n"
-            f"💡 *Tip: High one-off expenses are normal, but ensure large discretionary purchases undergo a 24-hour waiting rule before executing.*"
+            f"The Unusual Expenses panel on the Transactions tab checks for unusually high amounts within each category."
         )
 
     # 2. Expense Predictions / Forecast Queries (high specificity)
@@ -359,21 +498,12 @@ def generate_deterministic_answer(message: str, context: dict, user_name: str = 
         "अंदाज", "पुढील महिना", "पुढच्या महिन्यात", "भविष्य"
     ]
     if any(k in msg for k in predict_keywords):
-        if len(context["monthly_history"]) < 7:
-            return (
-                f"**Next Month Expense Prediction:**\n\n"
-                f"ℹ️ **Data Notice:** Our Machine Learning prediction model requires at least **7 months** of consistent monthly expense history to produce statistically accurate forecasts. "
-                f"You currently have **{len(context['monthly_history'])}** active months recorded.\n\n"
-                f"In the meantime, your recent 3-month average expense is **{sym}{(expense / max(1, len(context['monthly_history']))):,.0f}/mo**."
-            )
-        
-        avg_exp = expense / len(context["monthly_history"])
-        latest_expense_str = f"**{sym}{latest_m['expense']:,.0f}**" if (latest_m and 'expense' in latest_m) else "N/A"
+        recent = context["monthly_history"][:3]
+        average = sum(row["expense"] for row in recent) / len(recent) if recent else 0
         return (
-            f"**Expense Forecast & Predictive Trend:**\n\n"
-            f"• **Historical Monthly Average:** **{sym}{avg_exp:,.0f}**\n"
-            f"• **Latest Month Outflow:** {latest_expense_str}\n\n"
-            f"Our linear regression model projects your next month's baseline expenses to trend near **{sym}{round(avg_exp * 1.02):,.0f}**, assuming current fixed obligations remain consistent."
+            "**Next Month Expense Prediction:**\n\n"
+            f"The average across the {len(recent)} most recent recorded month(s) in this view is **{sym}{average:,.0f}**. "
+            "See the dashboard's expense forecast for the upcoming month."
         )
 
     # 3. Savings Goals Queries
@@ -490,11 +620,11 @@ def generate_deterministic_answer(message: str, context: dict, user_name: str = 
                 f"You currently have no recorded income transactions in your account. "
                 f"To track your cash flow, you can record incoming salary or earnings using the **Add Transaction** button."
             )
-        latest_text = f" In your latest recorded month ({latest_m['label']}), your income was **{sym}{latest_m['income']:,.0f}**." if latest_m else ""
+        latest_text = f" In your latest recorded month ({latest_m['label']}), your income was **{sym}{latest_m['income']:,.0f}**." if latest_m and not scoped else ""
         return (
             f"**Your Income Summary:**\n\n"
-            f"• **Lifetime Recorded Income:** **{sym}{income:,.0f}**\n"
-            f"• **Net Savings Balance:** **{sym}{balance:,.0f}** ({rate:.1f}% savings rate)\n"
+            f"• **Recorded Income:** **{sym}{income:,.0f}**\n"
+            f"• **Net Cash Flow:** **{sym}{balance:,.0f}** (savings rate: {rate_label})\n"
             f"{latest_text}\n\n"
             f"💡 *Tip: Keeping your essential living costs under 50% of your income leaves a healthy 20%+ cushion for emergency savings.*"
         )
@@ -521,7 +651,7 @@ def generate_deterministic_answer(message: str, context: dict, user_name: str = 
             f"• **Total Inflows (Income):** **{sym}{income:,.0f}**\n"
             f"• **Total Outflows (Expenses):** **{sym}{expense:,.0f}**\n"
             f"• **Net Cash Flow Balance:** **{sym}{balance:,.0f}** ({status_word})\n"
-            f"• **Savings Rate:** **{rate:.1f}%**\n\n"
+            f"• **Savings Rate:** **{rate_label}**\n\n"
             f"💡 *{advice}*"
         )
 
@@ -570,21 +700,22 @@ def generate_deterministic_answer(message: str, context: dict, user_name: str = 
             return "You have no recorded expense transactions in your account yet."
         
         top_cat_msg = f"\n• **Top Spending Driver:** **{categories[0]['category']}** ({sym}{categories[0]['total']:,.0f}, {categories[0]['percentage']}% of spending)" if categories else ""
-        latest_text = f"\n• **Latest Month ({latest_m['label']}):** **{sym}{latest_m['expense']:,.0f}**" if latest_m else ""
+        latest_text = f"\n• **Latest Month ({latest_m['label']}):** **{sym}{latest_m['expense']:,.0f}**" if latest_m and not scoped else ""
+        expense_count = sum(category["count"] for category in categories)
 
         return (
             f"**Your Spending Breakdown:**\n\n"
-            f"• **Total Recorded Expenses:** **{sym}{expense:,.0f}** across {tx_count} transactions{latest_text}{top_cat_msg}\n"
-            f"• **Current Savings Rate:** **{rate:.1f}%** (Net Balance: **{sym}{balance:,.0f}**)\n\n"
+            f"• **Total Recorded Expenses:** **{sym}{expense:,.0f}** across {expense_count} expense transactions{latest_text}{top_cat_msg}\n"
+            f"• **Savings Rate:** **{rate_label}** (Net Cash Flow: **{sym}{balance:,.0f}**)\n\n"
             f"Would you like to explore your **Needs vs Wants** distribution or look into specific categories like groceries or entertainment?"
         )
 
     # 10. Default Comprehensive Overview & Prompt Suggestions
     return (
-        f"Hello {user_name}! Here is a snapshot of your current financial standing in FinanceIQ:\n\n"
+        f"I can help with your FinanceIQ ledger and savings goals. Here is a summary of the available data:\n\n"
         f"• **Total Income:** **{sym}{income:,.0f}**\n"
         f"• **Total Expenses:** **{sym}{expense:,.0f}**\n"
-        f"• **Net Balance:** **{sym}{balance:,.0f}** ({rate:.1f}% savings rate)\n"
+        f"• **Net Balance:** **{sym}{balance:,.0f}** (savings rate: {rate_label})\n"
         f"• **Needs vs Wants Ratio:** **{nw['needs_percentage']}% Needs** • **{nw['wants_percentage']}% Wants**\n"
         f"• **Active Savings Goals:** {len(goals)} active targets\n\n"
         f"**You can ask me questions like:**\n"
@@ -597,48 +728,44 @@ def generate_deterministic_answer(message: str, context: dict, user_name: str = 
     )
 
 
-def handle_ai_chat(db: Session, user: dict, message: str, currency: str = "INR") -> dict:
+def handle_ai_chat(db: Session, user: dict, message: str, currency: str = "INR", period=None,
+                   comparison_months=None, openai_opt_in=False) -> dict:
     """
     Coordinates chat handling:
-    - If real OpenAI API key is present: invokes real LLM with injected financial context.
-    - If no key configured: uses the verified deterministic Financial Analytics Engine.
+    - Uses local analytics by default and sends financial context externally only with per-message consent.
     Guarantees that errors never expose internal tracebacks or secrets, returning a safe, helpful response.
     """
     user_id = user.get("user_id", "")
     user_name = user.get("full_name") or user.get("email", "there").split("@")[0]
-    
-    # 1. Gather isolated ground-truth financial data safely
-    try:
-        context = gather_user_financial_context(db, user_id, currency)
-    except Exception as exc:
-        logging.getLogger("uvicorn.error").error(
-            f"Error gathering financial context for user {user_id}: {exc}", exc_info=True
-        )
-        currency_sym = "$" if currency == "USD" else "₹"
-        context = {
-            "currency_symbol": currency_sym,
-            "currency": currency,
-            "total_income": 0.0,
-            "total_expense": 0.0,
-            "net_balance": 0.0,
-            "savings_rate": 0.0,
-            "tx_count": 0,
-            "monthly_history": [],
-            "latest_month": None,
-            "categories": [],
-            "needs_vs_wants": {"total_needs": 0.0, "total_wants": 0.0, "needs_percentage": 0.0, "wants_percentage": 0.0},
-            "goals": [],
-            "top_expenses": []
+    periods = comparison_periods(message)
+    category = None
+    if not periods and period is None and comparison_months and comparison_months[0] != comparison_months[1]:
+        follow_up = re.fullmatch(r"(?:what|how) about\s+([^?]{1,100})\??", message.strip(), re.IGNORECASE)
+        if follow_up:
+            category = follow_up[1].strip()
+            periods = [resolve_period("", year=month.year, month=month.month) for month in comparison_months]
+    if periods:
+        return {
+            "reply": compare_ledger_months(db, user_id, periods, currency, category),
+            "provider": "builtin_analytics_engine",
+            "provider_label": "FinanceIQ Analytics Engine",
+            "configured": False,
+            "comparison_months": [{"year": start.year, "month": start.month} for start, _, _ in periods],
         }
     
+    context = gather_user_financial_context(db, user_id, currency, period)
+    period_prefix = f"**Period: {period[2]}**\n\n" if period else ""
+    top_outflows = [
+        {key: expense[key] for key in ("date", "category", "amount")}
+        for expense in context["top_expenses"]
+    ]
+
     # 2. Check for configured LLM provider
     api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-    is_llm_ready = bool(api_key and not api_key.startswith("your_") and len(api_key) > 10)
-
-    if is_llm_ready:
+    if openai_opt_in and get_ai_status()["openai_available"]:
         try:
             import openai
-            client = openai.OpenAI(api_key=api_key)
+            client = openai.OpenAI(api_key=api_key, timeout=8, max_retries=0)
             model_name = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
 
             # System prompt with verified context
@@ -656,7 +783,8 @@ The user's verified, isolated financial context is:
 - Needs vs Wants: {context['needs_vs_wants']['needs_percentage']}% Needs ({sym}{context['needs_vs_wants']['total_needs']:,.2f}), {context['needs_vs_wants']['wants_percentage']}% Wants ({sym}{context['needs_vs_wants']['total_wants']:,.2f})
 - Top Expense Categories: {context['categories'][:5]}
 - Active Savings Goals: {context['goals']}
-- Recent Highest Outflows: {context['top_expenses']}
+- Date scope: {context['period_label'] or 'all recorded dates'}
+- Largest outflows in scope: {top_outflows}
 - Recent Monthly History: {context['monthly_history'][:3]}
 
 Guidelines:
@@ -679,7 +807,7 @@ Guidelines:
 
             reply_text = completion.choices[0].message.content.strip()
             return {
-                "reply": reply_text,
+                "reply": period_prefix + reply_text,
                 "provider": "openai",
                 "provider_label": f"OpenAI ({model_name})" if model_name else "OpenAI",
                 "model": model_name,
@@ -692,10 +820,10 @@ Guidelines:
                     "goals_count": len(context["goals"])
                 }
             }
-        except Exception as e:
+        except Exception:
             # Fall back safely to deterministic engine if API call fails
             logging.getLogger("uvicorn.error").warning(
-                f"OpenAI call notice (falling back to analytics engine): {e}"
+                "OpenAI unavailable; falling back to the analytics engine."
             )
 
     # Fallback to deterministic FinanceIQ Financial Analytics Engine (NO fake responses)
@@ -714,7 +842,7 @@ Guidelines:
         )
 
     return {
-        "reply": answer,
+        "reply": period_prefix + answer,
         "provider": "builtin_analytics_engine",
         "provider_label": "FinanceIQ Analytics Engine",
         "model": "FinanceIQ Analytics Engine",

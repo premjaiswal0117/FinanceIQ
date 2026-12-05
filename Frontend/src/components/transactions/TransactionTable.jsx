@@ -8,7 +8,9 @@ import {
   ChevronLeft,
   ChevronRight,
   CreditCard,
-  MapPin
+  MapPin,
+  Pencil,
+  Trash2
 } from 'lucide-react';
 import { Badge } from '../common/Badge';
 import { formatCurrency, formatDate } from '../../utils/formatters';
@@ -18,24 +20,38 @@ export function TransactionTable({
   currency,
   loading,
   isLive,
+  onEdit,
+  onDelete,
   searchQuery: externalSearch,
+  onSearchChange,
+  showTypeFilter = true,
+  showCategoryFilter = false,
   title = 'Recent Transactions',
   subtitle = 'Your personal transaction history'
 }) {
+  const showActions = Boolean(onEdit && onDelete);
   const [internalSearch, setInternalSearch] = useState('');
   const [filterType, setFilterType] = useState('ALL');
+  const [category, setCategory] = useState('');
   const [sortField, setSortField] = useState('date');
   const [sortOrder, setSortOrder] = useState('desc');
   const [currentPage, setCurrentPage] = useState(1);
+
+  const pageSize = 8;
+
+  const effectiveSearch = onSearchChange ? externalSearch ?? '' : externalSearch || internalSearch;
+  const categories = useMemo(() => showCategoryFilter ? Array.from(new Set(
+    transactions.map((transaction) => transaction.category).filter(Boolean)
+  )).sort((a, b) => a.localeCompare(b)) : [], [showCategoryFilter, transactions]);
+  const activeCategory = categories.includes(category) ? category : '';
 
   React.useEffect(() => {
     setCurrentPage(1);
   }, [transactions]);
 
-  const pageSize = 8;
-
-  const effectiveSearch =
-    externalSearch || internalSearch;
+  React.useEffect(() => {
+    setCurrentPage(1);
+  }, [effectiveSearch]);
 
   const filteredTransactions = useMemo(() => {
     let result = [...transactions];
@@ -49,9 +65,13 @@ export function TransactionTable({
       );
     }
 
+    if (activeCategory) {
+      result = result.filter((transaction) => transaction.category === activeCategory);
+    }
+
     // Filter by Search Query
     if (effectiveSearch.trim()) {
-      const q = effectiveSearch.toLowerCase();
+      const q = effectiveSearch.trim().toLowerCase();
 
       result = result.filter(
         (t) =>
@@ -104,6 +124,7 @@ export function TransactionTable({
   }, [
     transactions,
     filterType,
+    activeCategory,
     effectiveSearch,
     sortField,
     sortOrder
@@ -113,14 +134,16 @@ export function TransactionTable({
     Math.ceil(
       filteredTransactions.length / pageSize
     ) || 1;
+  const page = Math.min(currentPage, totalPages);
 
   const paginatedTransactions =
     filteredTransactions.slice(
-      (currentPage - 1) * pageSize,
-      currentPage * pageSize
+      (page - 1) * pageSize,
+      page * pageSize
     );
 
   const toggleSort = (field) => {
+    setCurrentPage(1);
     if (sortField === field) {
       setSortOrder(
         sortOrder === 'asc' ? 'desc' : 'asc'
@@ -188,7 +211,7 @@ export function TransactionTable({
                 variant="warning"
                 size="sm"
               >
-                Dataset Schema Preview
+                {loading ? 'Loading transactions' : transactions.length ? 'Last loaded data' : 'Transaction data unavailable'}
               </Badge>
             )}
           </div>
@@ -237,9 +260,10 @@ export function TransactionTable({
             <input
               type="text"
               placeholder="Search transactions..."
-              value={internalSearch}
+              aria-label="Search transactions"
+              value={onSearchChange ? effectiveSearch : internalSearch}
               onChange={(e) => {
-                setInternalSearch(e.target.value);
+                (onSearchChange || setInternalSearch)(e.target.value);
                 setCurrentPage(1);
               }}
               style={{
@@ -253,10 +277,26 @@ export function TransactionTable({
             />
           </div>
 
+          {showCategoryFilter && (
+            <select
+              className="transactions-category"
+              aria-label="Filter transactions by category"
+              value={activeCategory}
+              disabled={loading || categories.length === 0}
+              onChange={(event) => {
+                setCategory(event.target.value);
+                setCurrentPage(1);
+              }}
+            >
+              <option value="">All categories</option>
+              {categories.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+          )}
+
           {/* Filter Pills */}
           <div
             style={{
-              display: 'flex',
+              display: showTypeFilter ? 'flex' : 'none',
               backgroundColor:
                 'rgba(255, 255, 255, 0.04)',
               borderRadius: 'var(--radius-md)',
@@ -269,6 +309,8 @@ export function TransactionTable({
               (type) => (
                 <button
                   key={type}
+                  type="button"
+                  aria-pressed={filterType === type}
                   onClick={() => {
                     setFilterType(type);
                     setCurrentPage(1);
@@ -445,6 +487,7 @@ export function TransactionTable({
               >
                 Notes
               </th>
+              {showActions && <th scope="col">Actions</th>}
             </tr>
           </thead>
 
@@ -459,7 +502,7 @@ export function TransactionTable({
                   }}
                 >
                   <td
-                    colSpan="9"
+                    colSpan={showActions ? 10 : 9}
                     style={{
                       padding: '1rem'
                     }}
@@ -479,15 +522,16 @@ export function TransactionTable({
               0 ? (
               <tr>
                 <td
-                  colSpan="9"
+                  colSpan={showActions ? 10 : 9}
                   style={{
                     padding: '3rem 1rem',
                     textAlign: 'center',
                     color: 'var(--text-muted)'
                   }}
                 >
-                  No transactions match the
-                  selected filters
+                  {isLive && transactions.length === 0
+                    ? 'No transactions were recorded for this view.'
+                    : 'No transactions match the selected filters.'}
                 </td>
               </tr>
             ) : (
@@ -688,6 +732,16 @@ export function TransactionTable({
                     >
                       {tx.notes || '—'}
                     </td>
+                    {showActions && (
+                      <td className="transaction-actions">
+                        <button type="button" className="icon-btn" aria-label="Edit transaction" title="Edit transaction" onClick={() => onEdit(tx)}>
+                          <Pencil size={16} />
+                        </button>
+                        <button type="button" className="icon-btn" aria-label="Remove transaction" title="Remove transaction" onClick={() => onDelete(tx)}>
+                          <Trash2 size={16} />
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 );
               })
@@ -715,12 +769,12 @@ export function TransactionTable({
           Showing{' '}
           {Math.min(
             filteredTransactions.length,
-            (currentPage - 1) * pageSize + 1
+            (page - 1) * pageSize + 1
           )}{' '}
           to{' '}
           {Math.min(
             filteredTransactions.length,
-            currentPage * pageSize
+            page * pageSize
           )}{' '}
           of {filteredTransactions.length}{' '}
           transactions
@@ -734,12 +788,12 @@ export function TransactionTable({
           }}
         >
           <button
+            type="button"
+            aria-label="Previous page"
             onClick={() =>
-              setCurrentPage((p) =>
-                Math.max(1, p - 1)
-              )
+              setCurrentPage(page - 1)
             }
-            disabled={currentPage === 1}
+            disabled={page === 1}
             className="icon-btn"
             style={{
               width: '30px',
@@ -755,17 +809,17 @@ export function TransactionTable({
               fontWeight: 600
             }}
           >
-            Page {currentPage} of {totalPages}
+            Page {page} of {totalPages}
           </span>
 
           <button
+            type="button"
+            aria-label="Next page"
             onClick={() =>
-              setCurrentPage((p) =>
-                Math.min(totalPages, p + 1)
-              )
+              setCurrentPage(page + 1)
             }
             disabled={
-              currentPage === totalPages
+              page === totalPages
             }
             className="icon-btn"
             style={{

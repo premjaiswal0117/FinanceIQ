@@ -43,7 +43,7 @@ def verify_password(plain_password: str, hashed_password: str, salt: str) -> boo
     return hmac.compare_digest(new_hash, hashed_password)
 
 
-def create_access_token(user_data: dict, expires_in_seconds: int = 86400 * 7) -> str:
+def create_access_token(user_data: dict, expires_in_seconds: int = 86400 * 7, *, session_kind: str = "password") -> str:
     """
     Generates an HMAC-SHA256 cryptographically signed session token.
     """
@@ -52,6 +52,7 @@ def create_access_token(user_data: dict, expires_in_seconds: int = 86400 * 7) ->
         "email": user_data.get("email"),
         "full_name": user_data.get("full_name"),
         "role": user_data.get("role", "user"),
+        "session_kind": session_kind,
         "exp": int(time.time()) + expires_in_seconds,
         "iat": int(time.time())
     }
@@ -132,13 +133,17 @@ def get_current_user_optional(
     row = result.fetchone()
     if not row:
         return None
+    session_kind = payload.get("session_kind")
+    if row.role == "admin" and session_kind != "password":
+        return None
         
     return {
         "id": row.id,
         "user_id": row.user_id,
         "email": row.email,
         "full_name": row.full_name,
-        "role": row.role or "user"
+        "role": row.role or "user",
+        "is_demo": session_kind == "demo" or (row.user_id == "U036" and session_kind != "password")
     }
 
 
@@ -169,5 +174,14 @@ def require_admin(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access forbidden: Admin privileges required."
+        )
+    return current_user
+
+
+def require_editor(current_user: dict = Depends(get_current_user)) -> dict:
+    if current_user.get("is_demo"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The public demo is read-only. Sign in with your own account to make changes.",
         )
     return current_user

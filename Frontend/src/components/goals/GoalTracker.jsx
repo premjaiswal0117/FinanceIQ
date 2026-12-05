@@ -20,8 +20,6 @@ import {
   RefreshCw,
   AlertCircle,
   HelpCircle,
-  Wallet,
-  PiggyBank,
   Check
 } from 'lucide-react';
 import { getGoals, createGoal, updateGoal, deleteGoal } from '../../api/financeApi';
@@ -33,6 +31,7 @@ import {
 
 export function GoalTracker({
   currency = 'INR',
+  readOnly = false,
   onGoalsChanged,
   monthly = [],
   transactions = [],
@@ -385,6 +384,8 @@ export function GoalTracker({
             type="button"
             className="btn-primary"
             onClick={() => setIsAddModalOpen(true)}
+            disabled={readOnly}
+            aria-describedby={readOnly ? 'goals-demo-notice' : undefined}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -398,6 +399,11 @@ export function GoalTracker({
           </button>
         </div>
       </div>
+      {readOnly && (
+        <p id="goals-demo-notice" className="demo-notice">
+          Goals are read-only in the public demo. Sign in to your own account to create goals or log savings.
+        </p>
+      )}
 
       {/* NEW USER WARNING / ESTIMATE BADGE */}
       {!capacity.hasSufficientHistory && (
@@ -441,206 +447,6 @@ export function GoalTracker({
           </button>
         </div>
       )}
-
-      {/* FINANCIAL CAPACITY DASHBOARD & LIVING COST PROTECTION */}
-      <div
-        className="glass-card"
-        style={{
-          padding: '1.25rem 1.5rem',
-          borderRadius: '18px',
-          marginBottom: '1.5rem',
-          background: 'rgba(15, 23, 42, 0.65)',
-          border: '1px solid rgba(255, 255, 255, 0.08)'
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: '1rem',
-            flexWrap: 'wrap',
-            gap: '0.75rem'
-          }}
-        >
-          <div>
-            <div style={{ fontSize: '0.74rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)', fontWeight: 700 }}>
-              Monthly Capacity Analysis
-            </div>
-            <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#ffffff', marginTop: '2px' }}>
-              Financial Safety & Living Cost Protection
-            </div>
-          </div>
-
-          {/* Quick Buffer Selectors */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginRight: '2px' }}>
-              Emergency Buffer:
-            </span>
-            {[10, 15, 20, 25].map((pct) => (
-              <button
-                key={pct}
-                type="button"
-                onClick={() => {
-                  setEmergencyBufferPercent(pct);
-                  if (customAssumptions) {
-                    setCustomAssumptions({ ...customAssumptions, emergencyBufferPercent: pct });
-                  }
-                }}
-                style={{
-                  fontSize: '0.72rem',
-                  fontWeight: 700,
-                  padding: '3px 8px',
-                  borderRadius: '6px',
-                  cursor: 'pointer',
-                  border:
-                    emergencyBufferPercent === pct
-                      ? '1px solid #10b981'
-                      : '1px solid var(--border-subtle)',
-                  background:
-                    emergencyBufferPercent === pct
-                      ? 'rgba(16, 185, 129, 0.2)'
-                      : 'rgba(255, 255, 255, 0.04)',
-                  color: emergencyBufferPercent === pct ? '#34d399' : 'var(--text-muted)'
-                }}
-              >
-                {pct}%{pct === 15 ? ' (Rec.)' : ''}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* 6 Key Capacity Metrics Grid */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
-            gap: '0.9rem'
-          }}
-        >
-          {/* Monthly Income */}
-          <div
-            style={{
-              padding: '0.9rem 1rem',
-              borderRadius: '12px',
-              background: 'rgba(255, 255, 255, 0.03)',
-              border: '1px solid rgba(255, 255, 255, 0.06)'
-            }}
-          >
-            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 600 }}>
-              Monthly Income
-            </div>
-            <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#ffffff', marginTop: '2px' }}>
-              {currencySymbol}{capacity.monthlyIncome.toLocaleString()}
-            </div>
-            <div style={{ fontSize: '0.68rem', color: '#94a3b8', marginTop: '4px' }}>
-              {customAssumptions?.monthlyIncome ? 'Custom Assumption' : 'Historical average'}
-            </div>
-          </div>
-
-          {/* Essential Living Expenses */}
-          <div
-            style={{
-              padding: '0.9rem 1rem',
-              borderRadius: '12px',
-              background: 'rgba(239, 68, 68, 0.04)',
-              border: '1px solid rgba(239, 68, 68, 0.15)'
-            }}
-          >
-            <div style={{ fontSize: '0.72rem', color: '#f87171', fontWeight: 600 }}>
-              Essential Needs (Protected)
-            </div>
-            <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#f87171', marginTop: '2px' }}>
-              {currencySymbol}{capacity.essentialExpenses.toLocaleString()}
-            </div>
-            <div style={{ fontSize: '0.68rem', color: '#fca5a5', marginTop: '4px' }}>
-              Rent, food, utilities, medical
-            </div>
-          </div>
-
-          {/* Emergency Buffer */}
-          <div
-            style={{
-              padding: '0.9rem 1rem',
-              borderRadius: '12px',
-              background: 'rgba(245, 158, 11, 0.04)',
-              border: '1px solid rgba(245, 158, 11, 0.15)'
-            }}
-          >
-            <div style={{ fontSize: '0.72rem', color: '#fbbf24', fontWeight: 600 }}>
-              Emergency Buffer ({capacity.emergencyBufferPercent}%)
-            </div>
-            <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#fbbf24', marginTop: '2px' }}>
-              {currencySymbol}{capacity.emergencyBuffer.toLocaleString()}
-            </div>
-            <div style={{ fontSize: '0.68rem', color: '#fde68a', marginTop: '4px' }}>
-              Safety cushion (Protected)
-            </div>
-          </div>
-
-          {/* Discretionary Spending */}
-          <div
-            style={{
-              padding: '0.9rem 1rem',
-              borderRadius: '12px',
-              background: 'rgba(255, 255, 255, 0.03)',
-              border: '1px solid rgba(255, 255, 255, 0.06)'
-            }}
-          >
-            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 600 }}>
-              Discretionary Spending
-            </div>
-            <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#cbd5e1', marginTop: '2px' }}>
-              {currencySymbol}{capacity.discretionarySpending.toLocaleString()}
-            </div>
-            <div style={{ fontSize: '0.68rem', color: '#94a3b8', marginTop: '4px' }}>
-              Shopping, dining, leisure
-            </div>
-          </div>
-
-          {/* Safe Monthly Savings Capacity */}
-          <div
-            style={{
-              padding: '0.9rem 1rem',
-              borderRadius: '12px',
-              background: 'rgba(16, 185, 129, 0.06)',
-              border: '1px solid rgba(16, 185, 129, 0.22)'
-            }}
-          >
-            <div style={{ fontSize: '0.72rem', color: '#34d399', fontWeight: 700 }}>
-              Safe Monthly Savings
-            </div>
-            <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#34d399', marginTop: '2px' }}>
-              {currencySymbol}{capacity.safeMonthlySavingsCapacity.toLocaleString()}
-            </div>
-            <div style={{ fontSize: '0.68rem', color: '#a7f3d0', marginTop: '4px' }}>
-              After protecting living costs
-            </div>
-          </div>
-
-          {/* Free Uncommitted Capacity (Accounts for existing goals) */}
-          <div
-            style={{
-              padding: '0.9rem 1rem',
-              borderRadius: '12px',
-              background: 'rgba(99, 102, 241, 0.08)',
-              border: '1px solid rgba(99, 102, 241, 0.25)'
-            }}
-          >
-            <div style={{ fontSize: '0.72rem', color: '#a5b4fc', fontWeight: 700 }}>
-              Free Savings for New Goals
-            </div>
-            <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#ffffff', marginTop: '2px' }}>
-              {currencySymbol}{capacity.freeMonthlySavingsCapacity.toLocaleString()}
-            </div>
-            <div style={{ fontSize: '0.68rem', color: '#c7d2fe', marginTop: '4px' }}>
-              {capacity.existingGoalsCommittedMonthly > 0
-                ? `${currencySymbol}${capacity.existingGoalsCommittedMonthly.toLocaleString()} committed to active goals`
-                : 'No existing commitments'}
-            </div>
-          </div>
-        </div>
-      </div>
 
       {/* LOADING & ERROR STATES */}
       {loading && (
@@ -712,6 +518,7 @@ export function GoalTracker({
             type="button"
             className="btn-primary"
             onClick={() => setIsAddModalOpen(true)}
+            disabled={readOnly}
             style={{ margin: '0 auto' }}
           >
             Create Your First Goal
@@ -1018,6 +825,7 @@ export function GoalTracker({
                         setSelectedGoal(g);
                         setIsUpdateModalOpen(true);
                       }}
+                      disabled={readOnly}
                       style={{
                         fontSize: '0.76rem',
                         padding: '0.4rem 0.75rem',
@@ -1034,6 +842,7 @@ export function GoalTracker({
                       type="button"
                       className="btn-secondary"
                       onClick={() => openEditModal(g)}
+                      disabled={readOnly}
                       style={{
                         fontSize: '0.76rem',
                         padding: '0.4rem 0.75rem',
@@ -1051,6 +860,7 @@ export function GoalTracker({
                   <button
                     type="button"
                     onClick={() => handleDeleteGoal(g.goal_id)}
+                    disabled={readOnly}
                     className="icon-btn"
                     style={{ color: '#fb7185', width: '32px', height: '32px' }}
                     title="Delete Goal"
@@ -1148,7 +958,8 @@ export function GoalTracker({
                   <input
                     type="number"
                     required
-                    min="100"
+                    min="0.01"
+                    step="0.01"
                     placeholder="50000"
                     value={targetAmount}
                     onChange={(e) => setTargetAmount(e.target.value)}
@@ -1171,6 +982,7 @@ export function GoalTracker({
                   <input
                     type="number"
                     min="0"
+                    step="0.01"
                     placeholder="0"
                     value={currentSaved}
                     onChange={(e) => setCurrentSaved(e.target.value)}
@@ -1456,7 +1268,8 @@ export function GoalTracker({
                   <input
                     type="number"
                     required
-                    min="100"
+                    min="0.01"
+                    step="0.01"
                     value={editTargetAmount}
                     onChange={(e) => setEditTargetAmount(e.target.value)}
                     style={{
@@ -1478,6 +1291,7 @@ export function GoalTracker({
                   <input
                     type="number"
                     min="0"
+                    step="0.01"
                     value={editCurrentSaved}
                     onChange={(e) => setEditCurrentSaved(e.target.value)}
                     style={{
@@ -1500,7 +1314,6 @@ export function GoalTracker({
                 <input
                   type="date"
                   required
-                  min={new Date().toISOString().split('T')[0]}
                   value={editTargetDate}
                   onChange={(e) => setEditTargetDate(e.target.value)}
                   style={{

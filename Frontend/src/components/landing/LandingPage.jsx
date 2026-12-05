@@ -6,6 +6,7 @@ import {
     ShieldCheck,
     Sparkles,
     TrendingUp,
+    UserRound,
     Wallet,
     Database,
     Zap
@@ -86,13 +87,12 @@ export function LandingPage({ onGetStarted, onLogin }) {
                             <ArrowRight size={18} />
                         </button>
 
-                        <button
-                            type="button"
+                        <a
+                            href="#financeiq-features"
                             className="landing-secondary-btn"
-                            onClick={onLogin}
                         >
                             Explore FinanceIQ
-                        </button>
+                        </a>
                     </div>
 
                     <div className="landing-trust-row">
@@ -117,26 +117,15 @@ export function LandingPage({ onGetStarted, onLogin }) {
                 <div className="landing-visual">
                     <div className="visual-glow" />
 
-                    <div className="floating-card floating-card-top">
-                        <div className="mini-icon income">
-                            <TrendingUp size={16} />
-                        </div>
-                        <div>
-                            <span>Monthly Income</span>
-                            <strong>₹48,500</strong>
-                        </div>
-                        <small>+12.8%</small>
-                    </div>
-
                     <div className="dashboard-preview">
                         <div className="preview-header">
                             <div>
-                                <span>Financial Overview</span>
+                                <span>Sample data</span>
                                 <strong>Personal Dashboard</strong>
                             </div>
 
-                            <div className="preview-avatar">
-                                P
+                            <div className="preview-avatar" aria-hidden="true">
+                                <UserRound size={18} />
                             </div>
                         </div>
 
@@ -146,7 +135,7 @@ export function LandingPage({ onGetStarted, onLogin }) {
 
                             <div className="preview-positive">
                                 <TrendingUp size={13} />
-                                Healthy financial position
+                                Income minus expenses
                             </div>
                         </div>
 
@@ -156,49 +145,39 @@ export function LandingPage({ onGetStarted, onLogin }) {
                                 <span>Last 6 months</span>
                             </div>
 
-                            <div className="chart-bars">
+                            <div className="chart-bars" aria-hidden="true">
                                 <div style={{ height: '35%' }} />
                                 <div style={{ height: '52%' }} />
                                 <div style={{ height: '42%' }} />
                                 <div style={{ height: '68%' }} />
                                 <div style={{ height: '58%' }} />
                                 <div style={{ height: '86%' }} />
-                                <div style={{ height: '74%' }} />
                             </div>
                         </div>
 
                         <div className="preview-stats">
                             <div>
                                 <span>Income</span>
-                                <strong>₹48.5K</strong>
+                                <strong>₹48,500</strong>
                             </div>
 
                             <div>
                                 <span>Expenses</span>
-                                <strong>₹15.6K</strong>
+                                <strong>₹15,660</strong>
                             </div>
 
                             <div>
-                                <span>Savings</span>
-                                <strong>67.8%</strong>
+                                <span>Savings rate</span>
+                                <strong>67.7%</strong>
                             </div>
                         </div>
                     </div>
 
-                    <div className="floating-card floating-card-bottom">
-                        <div className="mini-icon analytics">
-                            <BarChart3 size={16} />
-                        </div>
-                        <div>
-                            <span>Spending Analysis</span>
-                            <strong>32% optimized</strong>
-                        </div>
-                    </div>
                 </div>
             </section>
 
             {/* Feature intro */}
-            <section className="landing-section">
+            <section id="financeiq-features" className="landing-section" tabIndex={-1}>
                 <div className="section-heading">
                     <div className="landing-eyebrow">
                         <Sparkles size={14} />

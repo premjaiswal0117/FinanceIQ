@@ -173,12 +173,9 @@ export function CategoryDonutChart({
 
       {/* CHART + CATEGORY LIST */}
       <div
+        className="category-donut-layout"
         style={{
           display: 'grid',
-          gridTemplateColumns:
-            formattedData.length > 0
-              ? 'minmax(220px, 1fr) minmax(240px, 1.2fr)'
-              : '1fr',
           gap: '1.5rem',
           alignItems: 'center',
           flex: 1

@@ -1,3 +1,5 @@
+import { formatCurrency, getMonthName } from './formatters.js';
+
 /**
  * Financial calculation and insight derivation engine.
  * Computes analytics strictly based on real API data.
@@ -17,7 +19,7 @@ export function generateInsights(
   monthly = [],
   options = {}
 ) {
-  const { isOverview = false } = options;
+  const { isOverview = false, currency = 'INR' } = options;
   const insights = [];
 
   const income = summary.total_income || 0;
@@ -31,7 +33,7 @@ export function generateInsights(
   const savingsRate = calculateSavingsRate(income, expense);
 
   // 1. Savings Rate & Cash Flow (omitted on Overview to avoid repeating KPI cards)
-  if (!isOverview && income > 0) {
+  if (!isOverview && (income > 0 || balance < 0)) {
     if (savingsRate >= 25) {
       insights.push({
         id: 'savings-strong',
@@ -54,14 +56,12 @@ export function generateInsights(
         metric: `${savingsRate.toFixed(1)}% saved`,
         badge: 'Positive'
       });
-    } else {
+    } else if (balance < 0) {
       insights.push({
         id: 'savings-deficit',
         type: 'warning',
         title: 'Expenses Exceed Income',
-        description: `Your expenses exceed your income by ${Math.abs(
-          balance
-        ).toLocaleString()}. Reviewing your highest spending categories may help improve your monthly balance.`,
+        description: `Expenses exceeded income by ${formatCurrency(Math.abs(balance), currency)} across your recorded history.`,
         metric: 'Negative Balance',
         badge: 'Attention Needed'
       });
@@ -141,14 +141,15 @@ export function generateInsights(
       monthly[0]
     );
 
-    if (highestExpenseMonth) {
+    if (highestExpenseMonth.total_expense > 0) {
+      const month = `${getMonthName(highestExpenseMonth.month)} ${highestExpenseMonth.year}`;
       insights.push({
         id: 'peak-month',
         type: 'info',
         title: 'Highest Spending Month',
-        description: `Your highest monthly expenses were recorded in ${highestExpenseMonth.month}/${highestExpenseMonth.year}, with total expenses of ${highestExpenseMonth.total_expense.toLocaleString()}.`,
-        metric: `M${highestExpenseMonth.month} Peak`,
-        badge: `${highestExpenseMonth.year}`
+        description: `You spent ${formatCurrency(highestExpenseMonth.total_expense, currency)} in ${month}.`,
+        metric: month,
+        badge: 'Spending Peak'
       });
     }
 
@@ -175,17 +176,29 @@ export function generateInsights(
         ? `Across your historical records, you maintain an average net run rate of ${Math.round(
             avgIncome - avgExpense
           ).toLocaleString()}/month.`
-        : `Across the available monthly data, your average monthly income is ${Math.round(
-            avgIncome
-          ).toLocaleString()} and your average monthly expenses are ${Math.round(
-            avgExpense
-          ).toLocaleString()}.`,
-      metric: `Net ${Math.round(
-        avgIncome - avgExpense
-      ).toLocaleString()}/mo`,
+        : `Across months with recorded transactions, average income was ${formatCurrency(avgIncome, currency)} and average expenses were ${formatCurrency(avgExpense, currency)}.`,
+      metric: `Net ${formatCurrency(avgIncome - avgExpense, currency)}/mo`,
       badge: 'Monthly Average'
     });
   }
 
   return insights;
+}
+
+export function comparePreviousMonth(summary, monthly) {
+  const year = summary.month === 1 ? summary.year - 1 : summary.year;
+  const month = summary.month === 1 ? 12 : summary.month - 1;
+  const previous = monthly.find((period) => period.year === year && period.month === month);
+  const income = previous?.total_income ?? 0;
+  const expenses = previous?.total_expense ?? 0;
+
+  return {
+    label: `${getMonthName(month)} ${year}`,
+    hasPrevious: Boolean(previous),
+    metrics: [
+      { label: 'Income', current: summary.income, previous: income },
+      { label: 'Expenses', current: summary.expenses, previous: expenses },
+      { label: 'Net balance', current: summary.balance, previous: income - expenses }
+    ]
+  };
 }

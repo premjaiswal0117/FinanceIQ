@@ -30,7 +30,7 @@ export function formatCurrency(amount, currency = 'INR', compact = false) {
   return new Intl.NumberFormat(locale, {
     style: 'currency',
     currency: currency,
-    maximumFractionDigits: 0,
+    maximumFractionDigits: 2,
     minimumFractionDigits: 0,
   }).format(num);
 }
@@ -56,7 +56,8 @@ export function formatDate(dateString) {
   return new Intl.DateTimeFormat('en-US', {
     month: 'short',
     day: 'numeric',
-    year: 'numeric'
+    year: 'numeric',
+    ...(/^\d{4}-\d{2}-\d{2}$/.test(dateString) ? { timeZone: 'UTC' } : {})
   }).format(date);
 }
 

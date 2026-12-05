@@ -19,6 +19,7 @@ import {
   Info
 } from 'lucide-react';
 import { getAiStatus, sendAiChatMessage, getSummary } from '../../api/financeApi';
+import { OpenAiConsent } from './OpenAiConsent';
 import { formatCurrency, formatPercentage } from '../../utils/formatters';
 
 const SUGGESTED_PROMPTS = [
@@ -280,6 +281,7 @@ export function AIAssistant({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
   const [aiStatus, setAiStatus] = useState(null);
+  const [openAiOptIn, setOpenAiOptIn] = useState(false);
   const [statusLoading, setStatusLoading] = useState(true);
   const [copiedId, setCopiedId] = useState(null);
   const [liveSummary, setLiveSummary] = useState(summary);
@@ -438,9 +440,14 @@ export function AIAssistant({
 
     setMessages(newMessages);
     setIsLoading(true);
+    setOpenAiOptIn(false);
 
     try {
-      const response = await sendAiChatMessage(query);
+      const previousReply = messages.findLast((item) => item.sender === 'assistant' && !item.isError);
+      const response = await sendAiChatMessage(query, {
+        comparisonMonths: previousReply?.comparisonMonths,
+        openAiOptIn: openAiOptIn && aiStatus?.openai_available === true
+      });
       const assistantMessageId = `assistant-${Date.now()}`;
 
       setMessages((prev) => [
@@ -453,6 +460,7 @@ export function AIAssistant({
           configured: response.configured,
           model: response.model,
           dataPoints: response.data_points,
+          comparisonMonths: response.comparison_months,
           setupRequired: response.setup_required,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         }
@@ -496,6 +504,7 @@ export function AIAssistant({
   };
 
   const handleResetChat = () => {
+    setOpenAiOptIn(false);
     setMessages([
       {
         id: `welcome-${Date.now()}`,
@@ -1121,6 +1130,9 @@ export function AIAssistant({
             borderTop: '1px solid rgba(255, 255, 255, 0.075)'
           }}
         >
+          {aiStatus?.openai_available === true && (
+            <OpenAiConsent checked={openAiOptIn} onChange={setOpenAiOptIn} disabled={isLoading} />
+          )}
           <div
             style={{
               display: 'flex',

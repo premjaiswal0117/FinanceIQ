@@ -1,4 +1,5 @@
 import pandas as pd
+import os
 from pathlib import Path
 
 # Project root
@@ -6,7 +7,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 # Dataset path (case-resilient for Linux and Windows)
 raw_dir = BASE_DIR / "Data" / "Raw" if (BASE_DIR / "Data" / "Raw").exists() else BASE_DIR / "Data" / "raw"
-DATA_PATH = raw_dir / "budgetwise_finance_dataset.csv"
+DATA_PATH = Path(os.getenv("FINANCEIQ_RAW_CSV", str(raw_dir / "budgetwise_finance_dataset.csv")))
 
 # Load data
 df = pd.read_csv(DATA_PATH)

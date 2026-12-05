@@ -8,33 +8,37 @@ const API_BASE = '/api';
 /**
  * Robust JSON fetcher with authorization token attachment and timeout
  */
-async function fetchJSON(endpoint, options = {}) {
+async function fetchJSON(endpoint, { timeout = 12000, headers, ...options } = {}) {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), options.timeout || 8000);
+  const timeoutId = setTimeout(() => controller.abort(), timeout);
 
   const token = localStorage.getItem('financeiq_token');
   const authHeaders = token ? { 'Authorization': `Bearer ${token}` } : {};
 
   try {
     const response = await fetch(`${API_BASE}${endpoint}`, {
+      ...options,
       headers: {
         'Accept': 'application/json',
         'Content-Type': 'application/json',
         ...authHeaders,
-        ...options.headers,
+        ...headers,
       },
       signal: controller.signal,
-      ...options,
     });
 
-    clearTimeout(timeoutId);
-
     if (!response.ok) {
+      if (response.status === 401 && token && token === localStorage.getItem('financeiq_token') &&
+          (!endpoint.startsWith('/auth/') || endpoint === '/auth/me')) {
+        window.dispatchEvent(new Event('financeiq:session-expired'));
+      }
       let errorMsg = `API Error: ${response.status} ${response.statusText}`;
       try {
         const errorData = await response.json();
         if (errorData?.detail) {
-          errorMsg = errorData.detail;
+          errorMsg = Array.isArray(errorData.detail)
+            ? errorData.detail.map(({ loc, msg }) => `${loc?.at(-1) || 'Input'}: ${msg}`).join(' ')
+            : errorData.detail;
         }
       } catch {
         // Fall back to default status text
@@ -46,8 +50,15 @@ async function fetchJSON(endpoint, options = {}) {
 
     return await response.json();
   } catch (err) {
-    clearTimeout(timeoutId);
+    if (controller.signal.aborted) {
+      const message = options.method && options.method !== 'GET'
+        ? 'The request timed out. Check the dashboard before submitting again.'
+        : 'The server took too long to respond. Try refreshing again.';
+      throw new Error(message, { cause: err });
+    }
     throw err;
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -97,15 +108,32 @@ export async function createTransaction(data) {
   });
 }
 
+export async function updateTransaction(id, data) {
+  return fetchJSON(`/transactions/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(data)
+  });
+}
+
+export async function deleteTransaction(id) {
+  return fetchJSON(`/transactions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
 export async function importTransactionsBulk(transactions) {
   return await fetchJSON('/transactions/bulk', {
     method: 'POST',
+    timeout: 30000,
     body: JSON.stringify({ transactions })
   });
 }
 
-export async function getRecentTransactions(userId, limit = 50) {
-  const data = await fetchJSON(`/transactions/recent?limit=${limit}`);
+export async function getRecentTransactions(userId, limit = 50, period, offset = 0) {
+  const params = new URLSearchParams({ limit, offset });
+  if (period) {
+    params.set('year', period.year);
+    params.set('month', period.month);
+  }
+  const data = await fetchJSON(`/transactions/recent?${params}`);
   return { data, isLive: true };
 }
 
@@ -130,8 +158,9 @@ export async function getAvailableMonths() {
   return await fetchJSON('/analytics/available-months');
 }
 
-export async function getCategories() {
-  return await fetchJSON('/analytics/categories');
+export async function getCategories(period) {
+  const query = period ? `?${new URLSearchParams({ year: period.year, month: period.month })}` : '';
+  return fetchJSON(`/analytics/categories${query}`);
 }
 
 export async function getMonthly() {
@@ -139,11 +168,11 @@ export async function getMonthly() {
 }
 
 export async function getExpensePrediction() {
-  return await fetchJSON('/analytics/expense-prediction');
+  return await fetchJSON('/analytics/expense-prediction', { timeout: 20000 });
 }
 
 export async function getUnusualExpenses() {
-  return await fetchJSON('/analytics/unusual-expenses');
+  return await fetchJSON('/analytics/unusual-expenses', { timeout: 20000 });
 }
 
 export async function getSpendingSegmentation() {
@@ -198,9 +227,10 @@ export async function getAdminStats() {
   return await fetchJSON('/admin/system-stats');
 }
 
-export async function adminDemoLoginUser() {
+export async function adminDemoLoginUser(email, password) {
   return await fetchJSON('/auth/admin-demo-login', {
-    method: 'POST'
+    method: 'POST',
+    body: JSON.stringify({ email, password })
   });
 }
 
@@ -216,6 +246,8 @@ export async function sendAiChatMessage(message, options = {}) {
   const payload = { message };
   if (options.month) payload.month = options.month;
   if (options.year) payload.year = options.year;
+  if (options.comparisonMonths) payload.comparison_months = options.comparisonMonths;
+  if (options.openAiOptIn === true) payload.openai_opt_in = true;
   return await fetchJSON('/ai/chat', {
     method: 'POST',
     body: JSON.stringify(payload)
