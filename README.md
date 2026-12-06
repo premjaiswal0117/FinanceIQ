@@ -1,6 +1,22 @@
 # FinanceIQ – Personal Financial Intelligence Platform
 
 FinanceIQ is an end-to-end personal finance analytics platform designed to help users manage transactions, understand spending patterns, monitor financial goals, and gain insights into their financial activities.
+## Pipeline walkthrough
+
+FinanceIQ’s batch pipeline takes a transaction CSV through [quality checks](Pipeline/02_Data_quality.py), [cleaning](Pipeline/03_Data_cleaning.py), and a [PySpark load into PostgreSQL](Pipeline/04_PySpark_to_PostgreSQL.py). The [Airflow DAG](Airflow/Dags/financeiq_pipeline.py) runs these stages in order.
+
+Run the [cleaning test](Pipeline/test_data_cleaning.py) from the project root to see how the pipeline handles a synthetic statement:
+
+```bash
+python -m unittest Pipeline.test_data_cleaning -v
+```
+
+The fixture starts with eight rows and expects two clean transactions. It checks that the cleaner keeps the earlier row for a conflicting transaction ID and drops rows with invalid dates, amounts, or transaction types. The test leaves the source CSV intact. To try the PySpark and PostgreSQL stages, use the [full setup instructions](#step-4-prepare-transaction-data) with a synthetic CSV and a disposable database.
+
+## My contributions
+
+For this team capstone, Prem Jaiswal developed the transaction ETL workflow, including CSV quality checks, cleaning with pandas, transformation and deduplication with PySpark, PostgreSQL loading, and orchestration through an Airflow DAG.
+
 
 The project combines data engineering, distributed processing, machine learning, workflow orchestration, and an interactive web dashboard.
 
