@@ -31,3 +31,27 @@ Thumbs.db
 # FinanceIQ datasets - keep local, do not publish
 Data/Raw/*.csv
 Data/Processed/*.csv
+
+# Local exports and private datasets
+/Data/Raw/
+/Data/Processed/
+/exports/
+/uploads/
+/.env.local
+*.db-*
+*.sqlite
+*.sqlite3-*
+
+# Python tooling and test output
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# Local service state
+/Airflow/logs/
+/Airflow/airflow.cfg
+/Airflow/airflow-webserver.pid
+.vite/
+*.tsbuildinfo
